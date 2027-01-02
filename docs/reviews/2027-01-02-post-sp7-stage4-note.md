@@ -134,10 +134,33 @@ Bản sao kho thật: quét đủ 7.131 file, không còn file nào bị nghi; c
 
 **Cách đã loại.** Mục 1: tăng phần chồng nhau (chuỗi dài hơn nữa lại sót).
 
-**Giới hạn đã biết.** Văn bản dài hơn 64 KiB không đi qua bộ lọc: bí mật dài hơn 4.096 ký tự, hoặc đứng xa tên của nó hơn mức đó, có thể nằm ở hai đoạn.
+**Giới hạn đã biết.** Văn bản dài hơn 64 KiB không đi qua bộ lọc: bí mật dài hơn phần chồng nhau (4.096 ký tự, xem vòng 4), hoặc đứng xa tên của nó hơn mức đó, có thể nằm ở hai đoạn.
 
 **Các chỗ cùng loại đã soát.** Mục 1: nhật ký, chữ nhiều byte, chữ không có khoảng trắng. Mục 2: file, thư mục con, cả `cas`; khi cả phép kiểm quyền bị từ chối, nhãn lỗi của nó nay nằm ở `permissions.tree`, và test F8.5 tìm ở đó. Thư mục của hai database không xem được vẫn là FAIL: khi đó không biết gì về kho. Mục 3: bài học đếm là `not checked`; `cas` bị mất thì skill và bài học báo hỏng. Nhật ký và kho nay dùng chung một hàm xem file, nên hai test Windows cũ chạy lại đúng mà không phải sửa.
 
 **Kiểm.** Linux: cả bộ test đạt, trừ một test hỏng sẵn trong container. Phá mã 6 lần, bị bắt cả 6. Hai test Windows được giả lập trên Linux và đạt; Windows thật kiểm ở vòng 4.
 
 Lens: 4, 7, 10 fixed here; 1, 2, 3, 5, 6, 8, 9 holds: không thêm kho, trạng thái, quyền hay cách gửi dữ liệu; 11 fixed here (runbook đổi theo).
+
+## Vòng 4: kiểm lại trên máy và Codex review (`e69ae165`)
+
+Windows: 503 đạt, không hỏng. Bản sao kho thật: 7.131 file, không file nào bị nghi; 440 bí mật giả đều bị bắt; doctor 4 lần đều PASS ở các mục trên. Codex: NOT OK, ba mục P2 và hai mục P3, trong đó hai mục P2 do chính bản sửa vòng 3. Tất cả hiếm gặp trên kho thật.
+
+Hai mục P2 mới cùng do trạng thái WARN của `permissions.tree` thêm ở vòng 3. Nên vòng này bỏ trạng thái đó chứ không vá quanh nó.
+
+| # | Khu vực / lens | Bất biến | Sửa |
+|---|---|---|---|
+| 1, 2 | `doctor skill status` / 7: vòng 4 (tổng 4) | Lượt kiểm quyền chưa trọn thì không được nhẹ hơn một lỗi quyền | `permissions.tree` FAIL `could_not_check`. Kết quả chung lại là fail như trước vòng 3, báo cáo cũ không che được lỗi mới, và mục database vẫn không bị đổ lỗi |
+| 3 | `doctor skill status` / 4, cùng vòng | Không xem được khác với hỏng, dù file thuộc về ai | File của đề xuất đã áp dụng mà không đọc được thì vào `storage.cas_sample`, không vào mục database; các đề xuất khác vẫn được so. Lỗi của lần xem `cas` đầu tiên được dùng luôn, không xem lại lần hai |
+| 4 | `doctor skill status` / 7, cùng vòng | Mục nào cần file thì phải nói khi không xem được | `harness.bootstrap_drift` và `storage.orphan_blobs` có WARN `files_not_readable` |
+| 5 | `doctor privacy rescan` / 7: vòng 4 (tổng 4) | Phần chồng nhau dài ít nhất như đã ghi | Đoạn sau bắt đầu lùi lại từ 4.096 đến 6.144 ký tự, cả khi không có khoảng trắng |
+
+**Cách đã loại.** Mục 1, 2: dạy chỗ dùng lại báo cáo phân biệt WARN với FAIL, và giữ lại các lỗi quyền đã thấy khi lượt kiểm bị ngắt (hai chỗ vá cho một trạng thái không cần có).
+
+**Các chỗ cùng loại đã soát.** Ba nơi đọc trạng thái `permissions.tree`: dùng lại báo cáo, sửa bằng `--fix`, `get_health`; cả ba vốn chỉ biết PASS và khác PASS. Mọi mục đọc file trong `cas`: skill, bài học, đề xuất, file mồ côi, mẫu kiểm, quét bí mật. File cấu hình trong thư mục làm việc dùng cách báo riêng, không đổi. Nội dung sai mã băm, file bị mất hay bị thay bằng liên kết vẫn là lỗi toàn vẹn.
+
+**Giới hạn đã biết.** Nếu `cas` xem được ở lần đầu rồi bị từ chối ngay sau đó, doctor vẫn có thể gọi nó là đường dẫn không an toàn: báo nặng hơn thực tế, lần sau tự hết.
+
+**Kiểm.** Linux: 8.225 đạt, một test hỏng sẵn trong container. Phá mã 6 lần, bị bắt cả 6.
+
+Lens: 4, 7, 9, 11 fixed here; 5 holds: báo cáo cũ chỉ được dùng lại khi khớp quyền hiện tại; 1, 2, 3, 6, 8, 10 holds: không thêm kho, quyền hay cách gửi dữ liệu. Vòng 5 ở một trong hai khu vực là mốc dừng: khi đó chủ chọn cách làm.

@@ -107,7 +107,7 @@ def _pieces(text: str) -> Iterator[str]:
     while (fits := at + _fitting(text[at : at + MAX_TEXT_BYTES])) < len(text):
         end = _between_words(text, fits - _OVERLAP // 2, fits)
         yield text[at:end]
-        at = _between_words(text, end - _OVERLAP, end - _OVERLAP // 2)
+        at = _between_words(text, end - _OVERLAP * 3 // 2, end - _OVERLAP)
     yield text[at:]
 
 

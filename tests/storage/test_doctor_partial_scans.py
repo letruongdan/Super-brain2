@@ -196,6 +196,12 @@ def test_what_the_filter_hides_in_a_whole_text_is_found_in_it(words: str) -> Non
     assert KernelPrivacyScanner().scan_stored_bytes(text.encode())
 
 
+def test_a_secret_up_to_the_length_of_the_overlap_is_found_in_an_unbroken_run() -> None:
+    for before in range(61_000, 66_000, 250):
+        text = "a" * before + ",https://user:" + "a" * 3000 + "@example.com," + "a" * 5000
+        assert KernelPrivacyScanner().scan_stored_bytes(text.encode()), before
+
+
 def test_what_the_filter_keeps_in_a_whole_text_is_not_suspected_in_a_part_of_it() -> None:
     text = "a" * 14_336 + "q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3Hs5Jf0Gc" + " " * 2100
     assert PrivacyFilter().apply(text, FilterPolicy(allow_code_tokens=True)).value == text
@@ -210,8 +216,8 @@ def test_the_pieces_hold_all_of_the_text_and_fit_the_filter() -> None:
         pieces, at = list(_pieces(text)), 0
         for piece in pieces:
             assert len(piece.encode()) <= MAX_TEXT_BYTES
-            start = text.index(piece, max(0, at - _OVERLAP), at + len(piece))
-            assert start <= at
+            start = text.index(piece, max(0, at - _OVERLAP * 3 // 2), at + len(piece))
+            assert start <= max(0, at - _OVERLAP), "each piece begins with what the one before it ended with"
             at = start + len(piece)
         assert at == len(text)
 

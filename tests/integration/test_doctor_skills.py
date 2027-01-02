@@ -135,8 +135,9 @@ def test_what_cannot_be_looked_at_is_neither_a_fault_nor_clean(
         snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data, privacy_scanner=KernelPrivacyScanner())
         report = {one.name: one for one in inspect_doctor_snapshot(snapshot).checks}
         assert snapshot.integrity_errors == () and snapshot.permission_problems == ()
-        assert (report["storage.sqlite_integrity"].status, report["permissions.tree"].status) == ("PASS", "WARN")
-        for name in ("storage.cas_sample", "privacy.rescan", "permissions.tree"):
+        assert (report["storage.sqlite_integrity"].status, report["permissions.tree"].status) == ("PASS", "FAIL")
+        assert report["permissions.tree"].reason == "could_not_check", "it may have missed a file that is open to all"
+        for name in ("storage.cas_sample", "privacy.rescan", "storage.orphan_blobs"):
             assert (report[name].status, report[name].reason) == ("WARN", "files_not_readable"), name
             assert "link" not in report[name].detail
         if what == "cas":

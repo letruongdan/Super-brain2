@@ -109,6 +109,12 @@ def check_storage_core(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             detail=f"{st.orphan_blobs_count} orphan CAS blob(s) without active holder: {sample_txt}",
             remediation="Run retention GC under daemon maintenance to prune unheld expired blobs.",
         )
+    elif st.cas_unlisted:
+        b.add(
+            "storage", "storage.orphan_blobs", "WARN", reason="files_not_readable",
+            detail=f"0 orphan CAS blobs among the files that could be listed; {st.cas_unlisted} could not be looked at",
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
+        )
     else:
         b.add("storage", "storage.orphan_blobs", "PASS", reason="ok", detail="0 orphan CAS blobs")
 

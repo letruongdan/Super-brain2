@@ -47,6 +47,7 @@ from superbrain.storage._doctor_probes import (
     run_capture_probe_bounded,
     run_privacy_rescan,
 )
+from superbrain.storage._doctor_rotation import real_stat
 from superbrain.storage._doctor_skills import probe_skills
 from superbrain.storage._doctor_targets import inspect_target
 from superbrain.storage._proposal_codec import decode_proposal
@@ -236,6 +237,7 @@ def _read_store_proposals(
     checkout_root: Path | None,
     os_: OsAdapters,
     errors: list[str],
+    unread: list[str],
     *,
     cas_ok: bool,
     store_conn: sqlite3.Connection | None = None,
@@ -292,8 +294,12 @@ def _read_store_proposals(
                 )
             if status_str == ProposalStatus.APPLIED.value:
                 if not cas_ok:
+                    unread.append(f"{pid}: its folder is not readable")
                     continue
                 blob = blob_path(root.cas_dir, str(payload_digest))
+                known = len(unread)
+                if real_stat(blob, unread) is None and len(unread) > known:
+                    continue
                 if not os.path.exists(blob):
                     errors.append(f"missing CAS payload for applied proposal {pid}")
                     continue
@@ -303,7 +309,11 @@ def _read_store_proposals(
                 if not stat.S_ISREG(st_blob.st_mode):
                     errors.append(f"CAS payload is not a regular file for proposal {pid}")
                     continue
-                raw_blob = blob.read_bytes()
+                try:
+                    raw_blob = blob.read_bytes()
+                except OSError as exc:
+                    unread.append(f"{pid}: {describe_exception(exc)}")
+                    continue
                 if digest_bytes(raw_blob) != str(payload_digest):
                     errors.append(f"CAS payload digest mismatch for proposal {pid}")
                     continue
@@ -368,12 +378,12 @@ def read_doctor_snapshot(
         and _is_safe_path(root.policy_db, os_, errors, "policy_db")
     )
     cas_errors: list[str] = []
-    cas_ok = data_ok and _is_safe_path(root.cas_dir, os_, cas_errors, "cas_dir")
-    try:
-        os.lstat(root.cas_dir)
-        errors.extend(cas_errors)
-    except OSError as exc:  # no fault of the store, and no link either
-        cas_errors = [f"cas_dir: {describe_exception(exc)}"] if cas_errors else []
+    cas_faults: list[str] = []
+    real_stat(root.cas_dir, cas_errors)  # not to be looked at is no fault; a link is one
+    cas_ok = data_ok and not cas_errors and _is_safe_path(root.cas_dir, os_, cas_faults, "cas_dir")
+    errors.extend(cas_faults)
+    cas_errors += cas_faults
+    unread_proposals: list[str] = []
     walk_errors: list[str] = []
 
     if data_ok and os.path.lexists(data_root):
@@ -456,7 +466,7 @@ def read_doctor_snapshot(
             errors.append(f"pending_restore_tombstones error: {tombstones.corrupt_error}")
         if store_ok and store_readable:
             pending_props, drifts, incomplete_journals = _read_store_proposals(
-                root, scratch, checkout_root, os_, errors, cas_ok=cas_ok, store_conn=store_conn,
+                root, scratch, checkout_root, os_, errors, unread_proposals, cas_ok=cas_ok, store_conn=store_conn,
                 config_merger=config_merger,
             )
         else:
@@ -488,6 +498,8 @@ def read_doctor_snapshot(
             store_conn if store_ok and store_readable else None, policy_conn if policy_ok and policy_readable else None,
             root.cas_dir, os_, room=scan_limits.max_cas_sample_bytes if cas_ok else 0, errors=errors,
         )
+        if unread_proposals and not cas_errors:
+            storage_stats = replace(storage_stats, cas_unread=(*storage_stats.cas_unread, *unread_proposals))
         if cas_errors:  # nothing in it was looked at
             storage_stats = replace(storage_stats, cas_unread=tuple(cas_errors), cas_unlisted=len(cas_errors))
             skill_stats = skill_stats and replace(skill_stats, read_errors=tuple(cas_errors))
@@ -521,7 +533,8 @@ def read_doctor_snapshot(
             active_turn_intents=turn_intents, incomplete_journals=incomplete_journals,
             permission_problems=tuple(perm_problems), ancestor_permission_problems=tuple(ancestor_problems),
             backup_permission_problems=tuple(backup_problems),
-            unread_paths=tuple(one for one in walk_errors if one not in found_bad), daemon_stats=daemon_stats,
+            unread_paths=tuple(one for one in walk_errors if one not in found_bad),
+            unread_proposals=tuple(unread_proposals), daemon_stats=daemon_stats,
             identity_stats=identity_stats, storage_stats=storage_stats, skill_stats=skill_stats,
             retention_stats=retention_stats,
             privacy_canaries=privacy_canaries, privacy_rescan=privacy_rescan,

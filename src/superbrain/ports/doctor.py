@@ -461,6 +461,8 @@ class DoctorSnapshot:
     backup_permission_problems: tuple[str, ...] = ()
     unread_paths: tuple[str, ...] = ()
     """What the check of the whole folder could not look at: nothing is known about it, good or bad."""
+    unread_proposals: tuple[str, ...] = ()
+    """Applied proposals whose stored text could not be read, so their files were not compared."""
     daemon_stats: DoctorDaemonStats | None = None
     identity_stats: DoctorIdentityStats | None = None
     storage_stats: DoctorStorageStats | None = None

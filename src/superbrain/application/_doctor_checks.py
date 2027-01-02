@@ -271,29 +271,18 @@ def check_permissions_privacy_retention(
     b: CheckBuilder,
 ) -> None:
     """Emit ``permissions``, ``privacy``, and ``retention`` group checks."""
-    if snap.permission_problems or snap.ancestor_permission_problems or snap.backup_permission_problems:
-        combined = [
-            *snap.permission_problems,
-            *snap.ancestor_permission_problems,
-            *snap.backup_permission_problems,
-        ]
-        all_probs = list(dict.fromkeys(combined))
+    bad = [*snap.permission_problems, *snap.ancestor_permission_problems, *snap.backup_permission_problems]
+    if bad or snap.unread_paths:  # a check that did not get to the end may have missed the one file that is open to all
         b.add(
             "permissions",
             "permissions.tree",
             "FAIL",
-            reason="insecure_permissions",
-            detail="; ".join(all_probs[:MAX_LIST_FINDINGS_PER_GROUP]),
+            reason="insecure_permissions" if bad else "could_not_check",
+            detail="; ".join(list(dict.fromkeys([*bad, *snap.unread_paths]))[:MAX_LIST_FINDINGS_PER_GROUP]),
             remediation=(
                 "Restrict data_root, logs, backups, and ancestor permissions via "
                 "`brain doctor --fix` or owner-only ACLs."
             ),
-        )
-    elif snap.unread_paths:
-        b.add(
-            "permissions", "permissions.tree", "WARN", reason="files_not_readable",
-            detail="; ".join(snap.unread_paths[:MAX_LIST_FINDINGS_PER_GROUP]),
-            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
         )
     else:
         b.add("permissions", "permissions.tree", "PASS", reason="ok", detail="owner-only tree and ancestors verified")
@@ -536,6 +525,12 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
                 "Inspect bootstrap drift in checkout and re-plan or rollback via "
                 "`brain review` / `brain bootstrap`."
             ),
+        )
+    elif snap.unread_proposals:
+        b.add(
+            "harness", "harness.bootstrap_drift", "WARN", reason="files_not_readable",
+            detail=f"{len(snap.unread_proposals)} applied proposal(s) not readable: {snap.unread_proposals[0]}",
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
         )
     else:
         b.add("harness", "harness.bootstrap_drift", "PASS", reason="ok", detail="0 drifted targets")
