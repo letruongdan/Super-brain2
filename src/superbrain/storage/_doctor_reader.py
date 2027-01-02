@@ -48,6 +48,7 @@ from superbrain.storage._doctor_probes import (
 )
 from superbrain.storage._doctor_targets import inspect_target
 from superbrain.storage._proposal_codec import decode_proposal
+from superbrain.storage._proposal_schema import PROPOSALS_BY_APPLY
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.cas import blob_path
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
@@ -275,8 +276,8 @@ def _read_store_proposals(
         if not _table_exists(db, "p_proposals_proposals"):
             return (), (), tuple(incomplete_journals)
         rows = db.execute(
-            "SELECT proposal_id, kind, status, subject_revision, payload_digest, active_journal_id, updated_at "
-            "FROM p_proposals_proposals ORDER BY created_at, sequence, proposal_id"
+            "SELECT p.proposal_id, p.kind, p.status, p.subject_revision, p.payload_digest, p.active_journal_id, "
+            f"p.updated_at {PROPOSALS_BY_APPLY}"
         ).fetchall()
         for pid, kind, status, rev, payload_digest, active_jid, updated_at in rows:
             status_str = str(status)

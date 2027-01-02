@@ -7,6 +7,7 @@ No file of a checkout and no profile is opened, so a slow or missing disk cannot
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -127,7 +128,8 @@ def assess_bootstraps(
         target = _mcp_target(proposal)
         if target is None:
             continue
-        pair = (target.target_root, target.normalized_rel_path)
+        # an older brain took the path as it was typed: on Windows two spellings are one checkout (F130)
+        pair = (os.path.normcase(target.target_root), target.normalized_rel_path)
         if proposal.status in _WAITING:
             waiting.setdefault(pair, []).append(proposal.proposal_id)
         if proposal.status not in _WITHOUT_EFFECT:

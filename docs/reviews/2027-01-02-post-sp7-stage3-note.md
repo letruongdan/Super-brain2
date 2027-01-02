@@ -4,14 +4,14 @@ Chủ dự án chọn thứ tự ngày 2027-01-02, và cùng ngày chọn cho F1
 
 **Đối thủ:** không có đối thủ mới. Ai sửa được file cấu hình hay gửi được sự kiện của hook thì đã chạy bằng tài khoản của chủ. Danh sách hỏi trước chỉ nhắc agent; thứ chặn thật là chữ ký.
 
-Số lượt: `bootstrap spelling`: 0. `bootstrap drift report`: 0. `session end hooks`: 0. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này.
+Số lượt: `bootstrap spelling`: 1. `bootstrap drift report`: 1. `session end hooks`: 1. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
 
 ## Từng mã
 
 | Mã | Bất biến | Cách sửa |
 |---|---|---|
 | F198 | Phiên đã đóng thì nhả sổ ngay; phiên mở lại thì giữ tiếp | Claude Code và Codex thêm hook `SessionEnd` và `SessionStart`. `SessionStart` chỉ nghe `resume`, vì đặc tả 7.4 chỉ cho `session_resumed` đưa phiên đã đóng về đang làm, và phiên mới không có gì để khôi phục. Codex cho hook `SessionEnd` tối đa 3 giây |
-| F101 | Mọi quyết định cần chữ ký về skill và bài học đều được nhắc trước | Thêm 7 quyết định bài học và 4 lệnh skill vào `AUTHORITY_ASK_COMMANDS`, một danh sách cho cả bốn công cụ |
+| F101 | Mọi quyết định cần chữ ký về skill và bài học đều được nhắc trước | Thêm 7 quyết định bài học và 3 lệnh skill vào `AUTHORITY_ASK_COMMANDS`, một danh sách cho cả bốn công cụ |
 | F130 | Một checkout của một công cụ có một hàng đợi, dù đường dẫn được gõ thế nào | `_first_spelling`: dùng lại cách viết của lần nối gần nhất đã áp dụng, chưa có thì dùng cách ổ đĩa viết |
 | F138 | Báo lệch phải chỉ ra chỗ lệch | `drift_detail`: tên file và lý do, gom theo checkout |
 | F215 | Hai báo cáo về cùng một file dùng cùng một định nghĩa "lệch" | Doctor hỏi chính bộ trộn cấu hình xem phần của brain còn nguyên không. File chỉ của brain vẫn so nguyên file |
@@ -36,7 +36,39 @@ Số lượt: `bootstrap spelling`: 0. `bootstrap drift report`: 0. `session end
 | 5. Đồng thời, tắt máy | holds: file đổi giữa hai lần đọc thì báo lệch, lần sau đọc lại |
 | 6. Quyền | holds: chỉ xét proposal của đúng chủ; không nới quyền nào |
 | 7. Không rõ thì từ chối | holds: file không đọc được, quá lớn hay không phân tích được vẫn là lệch. Checkout khác không xem được thì không phải checkout này |
-| 8. Giới hạn | holds: đọc tối đa 1 MiB mỗi file; dòng báo cáo bị cắt ở 512 ký tự, danh sách đủ nằm ở `bootstrap_drifts` |
+| 8. Giới hạn | holds: đọc tối đa 1 MiB mỗi file; dòng báo cáo dài tối đa 512 ký tự và nói còn bao nhiêu file chưa nêu |
 | 9. Lời nói và việc làm | fixed here: doctor và `--outdated` nói khớp nhau |
 | 10. Test | fixed here: 18 lần phá mã, 17 lần bị test bắt; lần sống là chỗ nối trong phép đo M1, chỉ dùng khi nghiệm thu. Ca chữ hoa thật chỉ chạy trên Windows |
 | 11. Tài liệu | fixed here: đặc tả 7.1, 11.3, 13; runbook cài đặt và doctor; sổ việc hoãn |
+
+## Vòng 1: chạy thật trên Windows và Codex review (`2de9b32d`)
+
+Test trên Windows: 493 đạt, 10 bỏ qua, gồm cả ca đổi chữ hoa. Chạy thật thì F198 **chưa đạt**: hook ghi được tin đóng phiên, nhưng Claude Code đóng MCP server trước khi hook xong, nên không ai chuyển hàng đợi cho tới khi mở lại chính công cụ đó. Test cũ không thấy vì tự gọi bước chuyển. Codex kết luận NOT OK với 6 mục.
+
+| # | Khu vực / lens | Bất biến | Sửa |
+|---|---|---|---|
+| 0 | `session end hooks` / 4: vòng 1 (tổng 1) | Tin đóng phiên tới được kho mà không cần mở lại công cụ vừa đóng | Hook đóng phiên tự chuyển hàng đợi bằng `CaptureDrainer` sẵn có, dừng ở 2,5 giây |
+| 1 | `authority command list` / 6 | Lệnh chỉ xem thì chạy thẳng | Bỏ `brain skill publish`: chủ không chọn nó, và không có khóa thì nó chỉ hiện bản xem trước |
+| 2 | `bootstrap spelling` / 3: vòng 1 (tổng 1) | Một checkout của một công cụ là một bản cài ở mọi nơi | Báo cáo gom theo cách so đường dẫn của hệ điều hành, như doctor |
+| 3 | `bootstrap drift report` / 4: vòng 1 (tổng 1) | Mọi báo cáo xét cùng một lần cài | Doctor và `--outdated` dùng chung một câu truy vấn, theo thứ tự áp dụng |
+| 4 | `bootstrap drift report` / 7, cùng vòng | Báo cáo bị cắt thì nói là đã cắt | Dòng báo lệch ghi "N more not named here" |
+| 5 | `session end hooks` / 5, cùng vòng | Tin tới muộn không lật tin mới hơn | Tin đóng hoặc mở lại chỉ đổi trạng thái khi không có tin nào cùng loại muộn giờ hơn |
+| 6 | `authority command list` / 10 | Đổi danh sách thì phải có test hỏng | Danh sách đầy đủ viết tay trong test, cùng ba lệnh chỉ xem |
+
+**Cách đã loại cho mục 0.** Để MCP server của công cụ khác chuyển hộ: trái quyết định ngày 2026-12-24 của chủ, rằng mỗi công cụ chỉ gửi dòng hook của chính nó.
+
+**Các chỗ cùng loại đã soát.** Mục 0: `SessionStart` không cần, vì MCP server của công cụ vừa mở chuyển trong 5 giây; hook khác không được chuyển, vì chúng chạy giữa lúc agent làm việc. Mục 2: đề xuất đang chờ gom cùng cách; trên macOS cách so này vẫn phân biệt chữ hoa, chấp nhận. Mục 3: đồng hồ lùi, đề xuất cũ áp dụng muộn, hoàn tác. Mục 5: đóng tới muộn, mở tới muộn, cả hai đường ghi vào kho; `submit_episode` và sự kiện thường không đổi.
+
+| Lens (phần mới thêm) | Kết quả |
+|---|---|
+| 1. Chết giữa hai bước | holds: sự kiện ghi bền trước khi chuyển; bị tắt giữa lúc chuyển thì gửi lại và kho bỏ trùng |
+| 2. Khôi phục | holds: không thêm gì vào kho |
+| 3. Bản cũ | holds: lệnh hook đã cài không đổi, nên phần chuyển có hiệu lực ngay khi cài bản mới |
+| 4. Mọi đường | fixed here: xem trên |
+| 5. Đồng thời, tắt máy | fixed here: mục 5; hai bên cùng chuyển một hàng đợi đã được thử từ trước |
+| 6. Quyền | holds: dùng đúng credential của công cụ đó |
+| 7. Không rõ thì từ chối | holds: profile không đọc được thì không chuyển |
+| 8. Giới hạn | holds: 2,5 giây; Codex cho 3 giây |
+| 9. Lời nói và việc làm | fixed here: mục 1, 4 |
+| 10. Test | fixed here: 7 lần phá mã, bị bắt cả 7; ca F198 chạy tiến trình hook thật với brain thật, không có MCP server nào mở |
+| 11. Tài liệu | fixed here: đặc tả 7.1, 7.4, 11.3; F228 |

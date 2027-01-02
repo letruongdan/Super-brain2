@@ -466,6 +466,40 @@ def test_a_closed_session_lets_go_at_once_and_a_resumed_one_holds_again(trusted_
         assert asked()  # the end of another session says nothing about this one
 
 
+@pytest.mark.parametrize("arrives", ["in order", "end late", "resume late"])
+def test_late_news_of_a_session_does_not_undo_newer_news(trusted_tmp: Path, arrives: str) -> None:
+    """Two processes deliver one queue, so an end can arrive after the resume that followed it, and the reverse."""
+    with _rig(trusted_tmp / "a") as rig:
+        one = HostAgent(rig, trusted_tmp / "a", "claude-code", "raw-one")
+        one.write(one.ok("prepare_task", {"description": "parse the garden log"})["continue_with"], _HANDOFF)
+        [(ref,)] = rig.rows("SELECT session_ref FROM sessions")
+        start, checkout_id = rig.clock.now(), rig.scope.checkout_id
+        assert checkout_id is not None
+
+        def says(sequence: int, kind: str, second: int) -> tuple[str, bool]:
+            from superbrain.ports.capture import CaptureEventRecord
+            from superbrain.storage.sessions import SessionStore
+
+            SessionStore(rig.rt.store, rig.rt.policy).record_session_event(
+                session_ref=ref, repo_id=rig.scope.repo_id, checkout_id=checkout_id, task_id=None,
+                producer_stream="late", now=rig.clock.now(),
+                event=CaptureEventRecord(
+                    event_id=f"late-{sequence}", producer_stream="late", sequence=sequence, harness_id="claude-code",
+                    kind=kind, recorded_at=utc_timestamp(start + dt.timedelta(seconds=second)), payload={},
+                    session_ref=ref))
+            [(state, ended_at)] = rig.rows("SELECT state, ended_at FROM sessions")
+            return str(state), ended_at is not None
+
+        ended, active = ("ended", True), ("active", False)
+        if arrives == "in order":
+            assert [says(1, "session_ended", 1), says(2, "session_resumed", 2), says(3, "session_ended", 3)] == [
+                ended, active, ended]
+        elif arrives == "end late":
+            assert [says(1, "session_resumed", 2), says(2, "session_ended", 1)] == [active, active]
+        else:
+            assert [says(1, "session_ended", 3), says(2, "session_resumed", 2)] == [ended, ended]
+
+
 def test_an_event_after_the_last_write_counts_too(trusted_tmp: Path) -> None:
     with _rig(trusted_tmp / "a") as rig:
         _leave_open(rig)

@@ -13,6 +13,7 @@ from superbrain.storage.ledger import LedgerEntry, ProjectionHandler
 
 __all__ = [
     "KERNEL_PROPOSAL_KINDS",
+    "PROPOSALS_BY_APPLY",
     "ProposalProjectionHandler",
     "with_proposal_defaults",
 ]
@@ -20,6 +21,13 @@ __all__ = [
 _STATUS_VALUES: frozenset[str] = frozenset(status.value for status in ProposalStatus)
 _DIRECTION_VALUES: frozenset[str] = frozenset(direction.value for direction in JournalDirection)
 _RISK_VALUES: frozenset[str] = frozenset({"low", "high"})
+
+# The newest apply comes last; proposals that were never applied follow. What is installed is judged in this order.
+PROPOSALS_BY_APPLY = (
+    "FROM p_proposals_proposals p LEFT JOIN (SELECT proposal_id, MAX(sequence) AS step "
+    "FROM p_proposals_journals WHERE direction = 'apply' GROUP BY proposal_id) j "
+    "ON j.proposal_id = p.proposal_id ORDER BY j.step IS NULL, j.step, p.created_at, p.proposal_id"
+)
 
 KERNEL_PROPOSAL_KINDS: tuple[EntryKind, ...] = (
     EntryKind(

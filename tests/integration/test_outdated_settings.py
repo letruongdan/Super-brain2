@@ -588,6 +588,43 @@ def test_doctor_names_each_file_whose_managed_part_was_changed_or_lost(desk: Des
         "3 drifted target file(s): AGENTS.md (content_drift), .codex/hooks.json (content_drift) in /one; "
         "CLAUDE.md (content_drift) in /two"
     )
+    many = [replace(found[0], target_root=f"/a/rather/long/way/to/checkout-{n}") for n in range(33)]
+    line = drift_detail(many)
+    assert len(line) <= 512 and line.startswith("33 drifted target file(s): ")
+    assert line.endswith(f"; {33 - line.count('AGENTS.md')} more not named here")
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_doctor_looks_at_the_bootstrap_that_was_applied_last(desk: Desk, harness: Harness) -> None:
+    """Not at the one that was made last: the clock may be set back, and an old proposal may be applied late."""
+    with older_brain():
+        desk.install(harness)
+    desk.ctx.clock.advance(timedelta(minutes=-5))
+    desk.install(harness)
+    assert (_drifted(desk), desk.states()) == ({}, {harness: "current"})
+
+
+def test_two_spellings_of_one_checkout_are_one_installation(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older brain took the path as it was typed; updating the last of the two leaves nothing outdated."""
+    with older_brain():
+        old = desk.ctx.svc.get_proposal(desk.install("codex"))
+    new = desk.ctx.svc.get_proposal(desk.install("codex"))
+
+    def typed(proposal: ChangeProposal, root: str) -> ChangeProposal:
+        return replace(proposal, targets=tuple(replace(t, target_root=root) for t in proposal.targets))
+
+    def found(*proposals: ChangeProposal) -> list[tuple[str, str, tuple[str, ...]]]:
+        made = assess_bootstraps(
+            proposals, owner_id=OWNER, read_payload=desk.ctx.svc.read_payload, planner=desk.ctx.planner)
+        return [(i.checkout_root, i.state, i.waiting) for i in made]
+
+    here = str(desk.checkout)
+    there = here.swapcase()
+    waits = typed(replace(new, proposal_id="p-waits", status=ProposalStatus.PENDING), there)
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    assert found(typed(old, there), new, waits) == [(here, "current", ("p-waits",))]
+    monkeypatch.setattr(os.path, "normcase", str)
+    assert len(found(typed(old, there), new)) == 2
 
 
 def _queue(proposal: ChangeProposal, desk: Desk, harness: Harness) -> set[str]:

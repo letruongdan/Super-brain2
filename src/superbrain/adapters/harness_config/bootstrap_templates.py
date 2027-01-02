@@ -164,7 +164,6 @@ AUTHORITY_ASK_COMMANDS: tuple[str, ...] = (
     "brain skill import",
     "brain skill remove",
     "brain skill share",
-    "brain skill publish",
     "brain signer",
     "brain policy",
     "brain credential",

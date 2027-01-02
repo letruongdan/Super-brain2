@@ -2,7 +2,8 @@
 
 A hook only writes to the queue on disk, because it has little time and the brain may be closed. The MCP server is the
 part of the brain that lives as long as the harness does, so it delivers the queue: when it starts, every few seconds,
-and once more when the harness closes. What could not be delivered stays queued for the next session.
+and once more when the harness closes. A harness closes its MCP server before its last hook is done, so the hook that
+reports the end of a session delivers too (F198). What could not be delivered stays queued for the next session.
 """
 
 from __future__ import annotations
@@ -43,8 +44,10 @@ def harness_of_profile(profile_path: Path) -> str | None:
 class CaptureDrainer:
     """Background delivery of the queues of one harness; it never fails or delays the harness's own calls."""
 
-    def __init__(self, profile_path: Path, profile: ClientProfile, os_: OsAdapters) -> None:
-        self._profile, self._os = profile, os_
+    def __init__(
+        self, profile_path: Path, profile: ClientProfile, os_: OsAdapters, *, exit_wait_s: float | None = None
+    ) -> None:
+        self._profile, self._os, self._exit_wait_s = profile, os_, exit_wait_s
         self._harness = harness_of_profile(profile_path)
         self._queues = profile_path.parent / CAPTURE_OUTBOX_DIR
         self._stop = threading.Event()
@@ -64,7 +67,7 @@ class CaptureDrainer:
     ) -> None:
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(_EXIT_WAIT_S)
+            self._thread.join(_EXIT_WAIT_S if self._exit_wait_s is None else self._exit_wait_s)
 
     def _run(self) -> None:
         while True:

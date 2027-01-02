@@ -38,13 +38,21 @@ def clip_report_str(text: str, limit: int = MAX_REPORT_STRING_LEN) -> str:
     return text[: limit - 3] + "..."
 
 
+_ROOM_FOR_THE_REST = 40
+
+
 def drift_detail(drifts: Sequence[DoctorBootstrapDrift]) -> str:
-    """Which files, so that the owner knows where to look (F138)."""
+    """Which files, so that the owner knows where to look (F138), and how many have no room in the line."""
     by_checkout: dict[str, list[str]] = {}
     for d in drifts:
         by_checkout.setdefault(d.target_root, []).append(f"{d.rel_path} ({d.reason})")
-    named = "; ".join(f"{', '.join(files)} in {root}" for root, files in by_checkout.items())
-    return f"{len(drifts)} drifted target file(s): {named}"
+    text, named = f"{len(drifts)} drifted target file(s)", 0
+    for root, files in by_checkout.items():
+        part = f"{'; ' if named else ': '}{', '.join(files)} in {root}"
+        if len(text) + len(part) > MAX_REPORT_STRING_LEN - _ROOM_FOR_THE_REST:
+            break
+        text, named = text + part, named + len(files)
+    return text if named == len(drifts) else f"{text}; {len(drifts) - named} more not named here"
 
 
 @dataclass(frozen=True)
