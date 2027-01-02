@@ -102,11 +102,12 @@ def run_hook(
     producer_stream: str | None = None,
     sequence: int | None = None,
     answer: Callable[[bytes], object] | None = None,
+    session_ended: Callable[[], object] | None = None,
 ) -> int:
     """Validate, privacy-filter, and durably enqueue a capture record; always returns ``0``.
 
     ``answer`` gets what the host is to read on stdout, before the event is written: the call the host is about to make
-    must not depend on whether the event can be kept.
+    must not depend on whether the event can be kept. ``session_ended`` is called once the end of a session is queued.
     """
     start_ns = int(monotonic_ns())
     if type(cap_ns) is not int or cap_ns <= 0:
@@ -219,6 +220,11 @@ def run_hook(
                 fallback_recorded_at=prep.fallback_recorded_at,
                 deadline_ns=work_deadline_ns,
             )
+            if session_ended is not None and slot_known and isinstance(normalized, CaptureEventRecord):
+                from superbrain.ports.continuity import EVENT_KINDS_ENDING_SESSION
+
+                if normalized.kind in EVENT_KINDS_ENDING_SESSION:
+                    session_ended()
             return 0
 
         from superbrain.application.privacy import PrivacyFilter
@@ -311,7 +317,7 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
     parser.add_argument("--producer-stream", default=None, help="Optional default producer_stream")
     parser.add_argument("--sequence", default=None, type=int, help="Optional sequence number when omitted")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    done = threading.Event()
+    done, ended = threading.Event(), threading.Event()
 
     def _body() -> None:
         # The whole hook (stdin, filter, durable write) runs here so the watchdog bounds every step.
@@ -337,6 +343,7 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
                 sequence=args.sequence,
                 cap_ns=remaining_ns,
                 answer=_print_answer,
+                session_ended=ended.set,
             )
         finally:
             done.set()
@@ -345,6 +352,8 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
     hard_deadline_ns = start_ns + HOOK_HARD_CAP_NS
     log_deadline_ns = hard_deadline_ns - _WATCHDOG_EXIT_RESERVE_NS
     if done.wait(max(0.0, (log_deadline_ns - time.monotonic_ns()) / 1e9)):
+        if ended.is_set() and args.profile is not None:
+            _deliver_queue(args.profile, args.log, start_ns)
         return 0
     # Input never ended or I/O stalled: no identity is safe to record. The static log gets only what is left of
     # the reserve on its own thread, then the process leaves at the cap whether or not the log finished; an
@@ -361,6 +370,35 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
     return 0
 
 
+def _deliver_queue(profile_path: Path, log_path: Path | None, start_ns: int) -> None:
+    """The harness is closing and its MCP server may be gone already, so nobody else would tell the brain until the
+    harness is opened again. The event is safe in the queue: a brain that is closed or slow costs a wait, no more."""
+
+    def _deliver() -> None:
+        try:
+            from superbrain.adapters.os.daemon_config import read_client_profile
+            from superbrain.composition._capture_drainer import CaptureDrainer
+
+            adapters = os_adapters()
+            CaptureDrainer(profile_path, read_client_profile(profile_path, adapters), adapters).deliver_now()
+        except Exception as err:  # noqa: BLE001 - fail open, as the rest of the hook
+            code = err.code if isinstance(err, BrainError) else ErrorCode.INTEGRITY_FAILURE
+            _write_static_log(log_path, phase="hook_deliver", code=code.value)
+
+    def _left_s() -> float:
+        return max(0.0, (start_ns + _DELIVERY_CAP_NS - time.monotonic_ns()) / 1e9)
+
+    if _left_s() > 0:
+        # every step, loading the code included, runs beside the wait: what is not done by then dies with the process
+        worker = threading.Thread(target=_deliver, name="superbrain-hook-deliver", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:  # no thread to be had: the event stays queued
+            _write_static_log(log_path, phase="hook_deliver", code=ErrorCode.IO_ERROR.value)
+            return
+        worker.join(_left_s())
+
+
 def _print_answer(answer: bytes) -> None:
     try:
         # unbuffered: what a closed pipe refuses must not be left for the interpreter to flush at exit
@@ -374,6 +412,8 @@ def _print_answer(answer: bytes) -> None:
 _WATCHDOG_EXIT_RESERVE_NS = 150_000_000
 """Part of the hard cap kept for the timeout log and process exit."""
 _WATCHDOG_EXIT_MARGIN_NS = 20_000_000
+_DELIVERY_CAP_NS = 2_500_000_000
+"""From the start of the process: Codex ends a hook of ``SessionEnd`` after 3 seconds."""
 _GAP_RESERVE_NS = 300_000_000
 """Part of the hook budget kept for the fallback CaptureGap write after the work deadline."""
 

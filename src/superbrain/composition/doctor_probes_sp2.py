@@ -11,7 +11,9 @@ from typing import cast
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_client_profile, read_daemon_config
 from superbrain.adapters.os.workspaces import verify_launch_checkout
+from superbrain.application._doctor_checks import drift_detail
 from superbrain.application.doctor import DoctorReport, KernelPrivacyScanner, inspect_doctor_snapshot
+from superbrain.composition._config_merger import LazyConfigMerger
 from superbrain.composition._doctor_sp2_eval import (
     DEGRADED_LAYER2,
     STATUS_RANK,
@@ -19,7 +21,6 @@ from superbrain.composition._doctor_sp2_eval import (
     SurfaceState,
     classify_capture_provenance,
     count_applied_bootstrap_evidence,
-    norm_status,
     pick_worse,
     resolve_checkout_scope,
     sanitize_text,
@@ -86,9 +87,7 @@ __all__ = [
 
 _STATUS_RANK = STATUS_RANK
 _DEGRADED_LAYER2 = DEGRADED_LAYER2
-_StatusLit = StatusLit
 _SurfaceState = SurfaceState
-_norm_status = norm_status
 _sanitize = sanitize_text
 _surface_entry = surface_entry
 _pick_worse = pick_worse
@@ -155,7 +154,7 @@ class Sp2CaptureProbeAdapter(CaptureDoctorProbePort):
             remediation: str,
             *,
             available: bool = True,
-            status: _StatusLit = "WARN",
+            status: StatusLit = "WARN",
             with_counts: bool = True,
         ) -> CaptureDoctorProbeResult:
             return CaptureDoctorProbeResult(
@@ -299,7 +298,7 @@ def _eval_deep_health(
         return _surface_entry(surf, "WARN", "degraded_codes_present", "deep health reports degraded_codes", scanner)
     overall = deep_health.get("overall_status")
     if isinstance(overall, str) and overall.lower() != "pass":
-        st: _StatusLit = "FAIL" if overall.lower() == "fail" else "WARN"
+        st: StatusLit = "FAIL" if overall.lower() == "fail" else "WARN"
         detail = f"get_health(deep=true) overall_status={overall.lower()}"
         return _surface_entry(surf, st, "deep_health_degraded", detail, scanner)
     return _surface_entry(surf, "PASS", "ok", "get_health(deep=true) ready and fresh", scanner)
@@ -426,8 +425,7 @@ def _eval_bootstrap_drift(
         cnt = len(snapshot.incomplete_journals)
         state = _pick_worse(state, "WARN", "incomplete_apply_journals", f"{cnt} incomplete ApplyJournal(s)")
     if snapshot.bootstrap_drifts:
-        cnt = len(snapshot.bootstrap_drifts)
-        state = _pick_worse(state, "WARN", "bootstrap_drift_detected", f"{cnt} drifted target(s)")
+        state = _pick_worse(state, "WARN", "bootstrap_drift_detected", drift_detail(snapshot.bootstrap_drifts))
     if snapshot.pending_proposals:
         cnt = len(snapshot.pending_proposals)
         state = _pick_worse(state, "WARN", "pending_proposals_present", f"{cnt} pending proposal(s)")
@@ -557,6 +555,7 @@ def run_m1_handover_probe(
         expected_store_id=expected_store_id,
         privacy_scanner=scanner,
         capture_probe=capture_probe,
+        config_merger=LazyConfigMerger(),
     )
     report = inspect_doctor_snapshot(snapshot, privacy_scanner=scanner)
 

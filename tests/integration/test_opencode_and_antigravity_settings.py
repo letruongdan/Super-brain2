@@ -208,6 +208,19 @@ def test_what_the_user_wrote_in_the_brains_place_is_a_conflict(
     assert err.value.code is ErrorCode.REVISION_CONFLICT
 
 
+def test_the_decisions_of_the_owner_are_asked_about_and_looking_is_not() -> None:
+    """F101, by name: the owner chose these on 2027-01-02, and that a command that only shows runs straight away."""
+    lesson = ("confirm", "revoke", "suspend", "reopen", "not-conflicting", "conflicting", "narrow", "supersede")
+    asked = [f"brain lesson {decision}" for decision in lesson]
+    asked += [f"brain skill {decision}" for decision in ("import", "remove", "share")]
+    asked += ["brain review approve", "brain review reject", "brain apply", "brain rollback", "brain restore",
+              "brain init", "brain signer", "brain policy", "brain credential", "brain workspace link"]
+    assert sorted(AUTHORITY_ASK_COMMANDS) == sorted(asked)
+    # a bundle is shown without a key, and only the owner's key signs one
+    for line in ("brain lesson list", "brain lesson show l1", "brain skill publish --to https://x.example"):
+        assert authority_command(line) is None, line
+
+
 @pytest.mark.parametrize("command", AUTHORITY_ASK_COMMANDS)
 def test_the_guard_knows_every_authority_command(command: str) -> None:
     rest = command.removeprefix("brain")

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -18,11 +19,12 @@ from typing import Any
 
 import pytest
 
-from superbrain.adapters.os import os_adapters
+from superbrain.adapters.harness_config import hook_events
+from superbrain.adapters.os import daemon_config, os_adapters
 from superbrain.adapters.os.daemon_config import read_client_profile
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
 from superbrain.cli_api.capture_client import CaptureClient
-from superbrain.composition import _capture_drainer, shim_entry
+from superbrain.composition import _capture_drainer, hook_entry, shim_entry
 from superbrain.composition._capture_drainer import CaptureDrainer
 from superbrain.composition._doctor_sp2_merge import queue_problem
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
@@ -321,6 +323,108 @@ def test_a_brain_that_does_not_answer_holds_the_closing_harness_for_a_moment_onl
         assert time.monotonic() - started < 10.0
     finally:
         stuck.set()
+
+
+def _close(client: Client, event: str = "SessionEnd", **more: str) -> tuple[float, bytes]:
+    """What the harness runs when a session ends, with its MCP server gone already; returns seconds and output."""
+    client.queue()
+    command = [sys.executable, "-I", "-m", "superbrain.composition.hook_entry",
+               "--outbox", str(client.queue().root), "--harness", HARNESS,
+               "--checkout", str(client.workspace.checkout_path), "--profile", str(client.profile_path)]
+    body = {"session_id": "raw-one", "cwd": str(client.workspace.checkout_path), "hook_event_name": event, **more}
+    started = time.monotonic()
+    done = subprocess.run(command, input=json.dumps(body).encode(), capture_output=True, timeout=60, check=True)
+    return time.monotonic() - started, done.stdout + done.stderr
+
+
+def _sessions(client: Client) -> list[str]:
+    rows = client.on_store(lambda rt: rt.store._db.execute("SELECT state FROM sessions").fetchall())
+    return [str(row[0]) for row in rows]
+
+
+def test_the_end_of_a_session_reaches_the_brain_while_every_harness_is_closed(client: Client) -> None:
+    """F198: a harness closes its MCP server before this hook is done, so the hook delivers what is queued."""
+    _, said = _close(client, "PostToolUse", tool_name="Bash", tool_use_id="t1", tool_response="ok")
+    assert (said, client.stored(), client.waiting()) == (b"", [], 1)
+    _, said = _close(client, reason="other")
+    assert (said, client.stored(), client.waiting(), _sessions(client)) == (b"", [1, 2], 0, ["ended"])
+
+
+def test_the_end_of_a_session_waits_in_the_queue_while_the_brain_is_closed(client: Client) -> None:
+    os.replace(client.h.data_root / "endpoint.json", client.h.data_root / "endpoint.aside")
+    _, said = _close(client, reason="other")
+    assert (said, client.waiting()) == (b"", 1)
+
+
+def test_a_delivery_that_cannot_start_leaves_a_line_in_the_log_of_the_hooks(
+    client: Client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _refused(*_: object) -> None:
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "others can read it")
+
+    said: list[tuple[str, str]] = []
+    monkeypatch.setattr(CaptureDrainer, "deliver_now", _refused)
+    monkeypatch.setattr(hook_entry, "_write_static_log", lambda _, *, phase, code: said.append((phase, code)))
+    hook_entry._deliver_queue(client.profile_path, tmp_path / "hook.log", time.monotonic_ns())
+    assert said == [("hook_deliver", "insecure_permissions")]
+
+    def _no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", _no_thread)
+        hook_entry._deliver_queue(client.profile_path, tmp_path / "hook.log", time.monotonic_ns())
+    assert said[1:] == [("hook_deliver", "io_error")]
+
+
+@pytest.mark.parametrize("slow", ["the profile", "the brain"])
+def test_the_last_hook_is_held_for_a_moment_only(
+    client: Client, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    """Codex ends this hook after 3 seconds; every step of the delivery has to fit."""
+    stuck = threading.Event()
+    asked: list[int] = []
+
+    def _stuck(*_: object) -> None:
+        asked.append(1)
+        stuck.wait(60.0)
+
+    if slow == "the brain":
+        monkeypatch.setattr(CaptureDrainer, "_drain", _stuck)
+    else:
+        deliver = hook_entry._deliver_queue
+
+        def _then_slow(*args: Any) -> None:  # the hook itself read the profile before
+            with monkeypatch.context() as patched:
+                patched.setattr(daemon_config, "read_client_profile", _stuck)
+                deliver(*args)
+
+        monkeypatch.setattr(hook_entry, "_deliver_queue", _then_slow)
+    monkeypatch.setattr(hook_entry, "_DELIVERY_CAP_NS", 30_000_000_000)
+    body = {"session_id": "raw-one", "cwd": str(client.workspace.checkout_path), "hook_event_name": "SessionEnd"}
+
+    def _hook(ran_s: float) -> float:
+        started = time.monotonic()
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(body).encode())))
+        assert hook_entry.main(
+            ["--outbox", str(client.queue().root), "--harness", HARNESS, "--profile", str(client.profile_path),
+             "--checkout", str(client.workspace.checkout_path)],
+            start_ns=time.monotonic_ns() - int(ran_s * 1e9)) == 0
+        return time.monotonic() - started
+
+    monkeypatch.setattr(hook_entry, "HOOK_HARD_CAP_NS", 60_000_000_000)
+    try:
+        _hook(31.0)  # no time left
+        assert asked == []
+        assert 0.5 < _hook(28.0) < 10.0
+        assert asked == [1]
+    finally:
+        stuck.set()
+    assert client.waiting() == 2
+
+
+def test_the_delivery_of_the_last_hook_ends_before_codex_ends_the_hook() -> None:
+    assert hook_entry._DELIVERY_CAP_NS / 1e9 <= hook_events._HOOK_TIMEOUTS_S["codex", "SessionEnd"] - 0.5
 
 
 def _snapshot() -> tuple[AuthSnapshot, str]:

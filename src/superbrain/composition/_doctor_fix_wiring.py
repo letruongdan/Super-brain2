@@ -24,6 +24,7 @@ from superbrain.application.doctor import (
     KernelPrivacyScanner,
     inspect_doctor_snapshot,
 )
+from superbrain.composition._config_merger import LazyConfigMerger
 from superbrain.composition._daemon_doctor_commit import build_worker_db_snapshot
 from superbrain.composition._doctor_sp2_merge import merge_sp2_report
 from superbrain.core.errors import BrainError, ErrorCode
@@ -262,6 +263,7 @@ def run_online_doctor_fix(
             expected_store_id=store_id,
             privacy_scanner=scanner,
             capture_probe=cfg_hooks.capture_probe,
+            config_merger=LazyConfigMerger(),
         )
     post_report = inspect_doctor_snapshot(post_snap, privacy_scanner=scanner)
     if sp2_probe is not None:  # the recheck names what the report before the repair named

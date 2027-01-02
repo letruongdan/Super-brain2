@@ -2,7 +2,8 @@
 
 A hook only writes to the queue on disk, because it has little time and the brain may be closed. The MCP server is the
 part of the brain that lives as long as the harness does, so it delivers the queue: when it starts, every few seconds,
-and once more when the harness closes. What could not be delivered stays queued for the next session.
+and once more when the harness closes. A harness closes its MCP server before its last hook is done, so the hook that
+reports the end of a session delivers too (F198). What could not be delivered stays queued for the next session.
 """
 
 from __future__ import annotations
@@ -65,6 +66,12 @@ class CaptureDrainer:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(_EXIT_WAIT_S)
+
+    def deliver_now(self) -> None:
+        """One look at the queues, for the hook that reports the end of a session; the caller bounds the time."""
+        self._stop.set()  # nobody else is waiting for the queue's lock: no pause between batches
+        if self._harness is not None and self._profile.workspace is not None:
+            self._deliver()
 
     def _run(self) -> None:
         while True:

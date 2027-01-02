@@ -33,7 +33,7 @@ from superbrain.storage._proposal_codec import (
     encode_manifest,
     encode_proposal,
 )
-from superbrain.storage._proposal_schema import KERNEL_PROPOSAL_KINDS, ProposalProjectionHandler
+from superbrain.storage._proposal_schema import KERNEL_PROPOSAL_KINDS, PROPOSALS_BY_APPLY, ProposalProjectionHandler
 from superbrain.storage.cas import RetentionClass
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import KindRegistry, is_uuid
@@ -146,11 +146,7 @@ class StoreProposalAdapter(ProposalStorePort):
         return self._list("FROM p_proposals_proposals p ORDER BY p.created_at, p.proposal_id")
 
     def list_proposals_by_apply(self) -> tuple[ChangeProposal, ...]:
-        return self._list(
-            "FROM p_proposals_proposals p LEFT JOIN (SELECT proposal_id, MAX(sequence) AS step "
-            "FROM p_proposals_journals WHERE direction = 'apply' GROUP BY proposal_id) j "
-            "ON j.proposal_id = p.proposal_id ORDER BY j.step IS NULL, j.step, p.created_at, p.proposal_id"
-        )
+        return self._list(PROPOSALS_BY_APPLY)
 
     def _list(self, source: str) -> tuple[ChangeProposal, ...]:
         rows = self._query(

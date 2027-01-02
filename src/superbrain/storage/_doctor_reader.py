@@ -12,7 +12,7 @@ from pathlib import Path
 
 from superbrain.core._kernel_approval import Layer2State, SignerRecord
 from superbrain.core.canonical import digest_bytes
-from superbrain.core.errors import BrainError, ErrorCode, describe_exception
+from superbrain.core.errors import BrainError, describe_exception
 from superbrain.core.proposals import ChangeProposal, ProposalStatus, ProposalTarget
 from superbrain.ports.doctor import (
     CaptureDoctorProbePort,
@@ -34,6 +34,7 @@ from superbrain.ports.doctor import (
     PrivacyScannerPort,
 )
 from superbrain.ports.os import OsAdapters
+from superbrain.ports.proposals import ConfigMergerPort
 from superbrain.storage import _policy_approvals as policy_approvals
 from superbrain.storage import _policy_layer2 as policy_layer2
 from superbrain.storage._doctor_probes import (
@@ -45,9 +46,11 @@ from superbrain.storage._doctor_probes import (
     run_capture_probe_bounded,
     run_privacy_rescan,
 )
+from superbrain.storage._doctor_targets import inspect_target
 from superbrain.storage._proposal_codec import decode_proposal
+from superbrain.storage._proposal_schema import PROPOSALS_BY_APPLY
 from superbrain.storage._restore_epoch import read_restore_epoch
-from superbrain.storage.cas import blob_path, file_digest
+from superbrain.storage.cas import blob_path
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.schema import SchemaInfo, code_version, ensure_readable, read_schema_info
@@ -231,58 +234,6 @@ def _read_policy_state(
             opened.close()
 
 
-def _inspect_single_target(
-    prop: ChangeProposal,
-    t: ProposalTarget,
-    os_: OsAdapters,
-    drifts: list[DoctorBootstrapDrift],
-) -> None:
-    tgt = Path(t.target_root) / Path(*t.normalized_rel_path.split("/"))
-    if not os.path.lexists(tgt):
-        drifts.append(
-            DoctorBootstrapDrift(
-                proposal_id=prop.proposal_id,
-                target_root=t.target_root,
-                rel_path=t.normalized_rel_path,
-                reason="target_missing",
-                current_digest=None,
-                expected_digest=t.replacement_digest,
-            )
-        )
-        return
-    try:
-        os_.paths.reject_links(tgt)
-        st = os.lstat(tgt)
-        if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_POINT) != 0:
-            raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe link")
-        if not stat.S_ISREG(st.st_mode):
-            raise BrainError(ErrorCode.INVALID_INPUT, "not a regular file")
-        actual = file_digest(tgt)
-    except BrainError:
-        drifts.append(
-            DoctorBootstrapDrift(
-                proposal_id=prop.proposal_id,
-                target_root=t.target_root,
-                rel_path=t.normalized_rel_path,
-                reason="unsafe_target",
-                current_digest=None,
-                expected_digest=t.replacement_digest,
-            )
-        )
-        return
-    if actual != t.replacement_digest:
-        drifts.append(
-            DoctorBootstrapDrift(
-                proposal_id=prop.proposal_id,
-                target_root=t.target_root,
-                rel_path=t.normalized_rel_path,
-                reason="content_drift",
-                current_digest=actual,
-                expected_digest=t.replacement_digest,
-            )
-        )
-
-
 def _read_store_proposals(
     root: DataRoot,
     scratch: Path,
@@ -292,6 +243,7 @@ def _read_store_proposals(
     *,
     cas_ok: bool,
     store_conn: sqlite3.Connection | None = None,
+    config_merger: ConfigMergerPort | None = None,
 ) -> tuple[tuple[DoctorProposalSummary, ...], tuple[DoctorBootstrapDrift, ...], tuple[DoctorJournalInfo, ...]]:
     if not os.path.exists(root.store_db):
         return (), (), ()
@@ -324,8 +276,8 @@ def _read_store_proposals(
         if not _table_exists(db, "p_proposals_proposals"):
             return (), (), tuple(incomplete_journals)
         rows = db.execute(
-            "SELECT proposal_id, kind, status, subject_revision, payload_digest, active_journal_id, updated_at "
-            "FROM p_proposals_proposals ORDER BY created_at, sequence, proposal_id"
+            "SELECT p.proposal_id, p.kind, p.status, p.subject_revision, p.payload_digest, p.active_journal_id, "
+            f"p.updated_at {PROPOSALS_BY_APPLY}"
         ).fetchall()
         for pid, kind, status, rev, payload_digest, active_jid, updated_at in rows:
             status_str = str(status)
@@ -372,7 +324,9 @@ def _read_store_proposals(
                     key = (os.path.normcase(target.target_root), target.normalized_rel_path)
                     latest_by_target[key] = (prop, target)
         for prop, target in latest_by_target.values():
-            _inspect_single_target(prop, target, os_, drifts)
+            drift = inspect_target(prop, target, os_, config_merger)
+            if drift is not None:
+                drifts.append(drift)
         return tuple(pending), tuple(drifts), tuple(incomplete_journals)
     except (BrainError, sqlite3.Error, OSError, ValueError) as exc:
         errors.append(f"store proposal read error: {describe_exception(exc)}")
@@ -392,6 +346,7 @@ def read_doctor_snapshot(
     privacy_scanner: PrivacyScannerPort | None = None,
     capture_probe: CaptureDoctorProbePort | None = None,
     limits: DoctorScanLimits | None = None,
+    config_merger: ConfigMergerPort | None = None,
 ) -> DoctorSnapshot:
     """Inspect ``data_root`` and optional ``checkout_root`` strictly read-only without leases or WAL creation."""
     scan_limits = limits if limits is not None else DoctorScanLimits()
@@ -495,7 +450,8 @@ def read_doctor_snapshot(
             errors.append(f"pending_restore_tombstones error: {tombstones.corrupt_error}")
         if store_ok and store_readable:
             pending_props, drifts, incomplete_journals = _read_store_proposals(
-                root, scratch, checkout_root, os_, errors, cas_ok=cas_ok, store_conn=store_conn
+                root, scratch, checkout_root, os_, errors, cas_ok=cas_ok, store_conn=store_conn,
+                config_merger=config_merger,
             )
         else:
             pending_props, drifts, incomplete_journals = (), (), ()
@@ -578,6 +534,7 @@ class StorageDoctorReader(DoctorSnapshotReaderPort):
         privacy_scanner: PrivacyScannerPort | None = None,
         capture_probe: CaptureDoctorProbePort | None = None,
         limits: DoctorScanLimits | None = None,
+        config_merger: ConfigMergerPort | None = None,
     ) -> DoctorSnapshot:
         return read_doctor_snapshot(
             data_root,
@@ -588,4 +545,5 @@ class StorageDoctorReader(DoctorSnapshotReaderPort):
             privacy_scanner=privacy_scanner,
             capture_probe=capture_probe,
             limits=limits,
+            config_merger=config_merger,
         )

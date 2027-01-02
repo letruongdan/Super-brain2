@@ -139,7 +139,7 @@ Khi bạn chọn "luôn cho phép" một tool của brain trong Codex, Codex ghi
 Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi công cụ hỏi có tin repo, server MCP và hook không:
 
 - **Codex chỉ đọc `.codex` của repo đã được tin.** Chưa tin thì nó báo `Untrusted project-local configuration is disabled`, bỏ qua cấu hình của repo và chạy không có brain.
-- **Codex không chạy hook nào chưa được duyệt**, kể cả khi repo đã được tin. Mở Codex trong repo, gõ `/hooks`, xem hai hook `PreToolUse` và `PostToolUse` của `super-brain` rồi chọn tin. Chưa làm bước này thì brain vẫn trả lời Codex, nhưng không thu được việc Codex làm. `codex exec` không có chỗ để duyệt. Lệnh của hook đổi (ví dụ cài lại ở thư mục khác) thì phải duyệt lại.
+- **Codex không chạy hook nào chưa được duyệt**, kể cả khi repo đã được tin. Mở Codex trong repo, gõ `/hooks`, xem các hook của `super-brain` (`PreToolUse`, `PostToolUse`, `PostModelRequest`, `SessionStart`, `SessionEnd`) rồi chọn tin. Mỗi lần cấu hình hook đổi, Codex đòi tin lại. Chưa làm bước này thì brain vẫn trả lời Codex, nhưng không thu được việc Codex làm. `codex exec` không có chỗ để duyệt. Lệnh của hook đổi (ví dụ cài lại ở thư mục khác) thì phải duyệt lại.
 - Codex hỏi trước khi gọi tool của brain. `codex exec` không hỏi được nên hủy lời gọi (`interactive approval is unavailable in exec mode`), trừ khi chủ đã cho phép sẵn các tool đó trong cấu hình Codex.
 - Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
 - **OpenCode và `agy` từ chối, không hỏi,** các lệnh chỉ chủ được chạy (`brain apply`, `brain review approve`…). Bạn tự chạy chúng ở cửa sổ của mình. Đây chỉ là lớp nhắc: một cách viết lạ vẫn lọt, và khi đó brain vẫn đòi chữ ký của bạn.

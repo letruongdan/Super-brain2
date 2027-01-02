@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -13,12 +14,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 from superbrain.adapters.harness_config import bootstrap_templates
 from superbrain.adapters.harness_config._common import digest_json_value
+from superbrain.application import bootstrap as application_bootstrap
 from superbrain.application.bootstrap_status import BootstrapInstallation, assess_bootstraps
 from superbrain.cli.main import main as brain
 from superbrain.core.errors import BrainError, ErrorCode
@@ -287,6 +290,15 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         clock, os_, cfg_dir = ctx.clock, ctx.os_, ctx.cfg_dir
     guidance = desks[0].checkout / "AGENTS.md"
     guidance.write_text(guidance.read_text(encoding="utf-8").replace("older rules", "my own rules"), encoding="utf-8")
+    beside = desks[1].checkout / "AGENTS.md"  # the owner's own words, outside the block: no drift in any report
+    beside.write_text(beside.read_text(encoding="utf-8") + "\nmore of mine\n", encoding="utf-8")
+
+    def drift(out: str) -> str:
+        data = json.loads(out)["data"]
+        (found,) = [c for c in data["checks"] if c["name"] == "harness.bootstrap_drift"]
+        assert "more of mine" not in out
+        return str(found["detail"])
+
     files = {p: p.read_bytes() for d in desks for p in d.checkout.rglob("*") if p.is_file()}
     cfg = read_daemon_config(cfg_dir / "daemon.json", os_)
     with _daemon(cfg, os_, clock, cast(Any, os_.monotonic)):
@@ -300,6 +312,10 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         assert code == 0 and report["overall_status"] != "pass"
         assert (check["status"], check["reason"]) == ("WARN", "settings_outdated")
         assert str(desks[0].checkout) in check["detail"] and str(desks[1].checkout) not in check["detail"]
+        named = f"1 drifted target file(s): AGENTS.md (content_drift) in {desks[0].checkout}"
+        assert drift(out) == named
+        _, out, _ = _run(capfd, "doctor", "--profile", operator, "--fix", "--json")
+        assert named in out.replace("\\\\", "\\"), out
 
         code, out, _ = _run(capfd, "bootstrap", "--outdated", "--profile", operator, "--json")
         lines = {(x["harness"], x["checkout_root"]): x for x in json.loads(out)["data"]["installations"]}
@@ -325,6 +341,8 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         code, _, err = _run(capfd, "bootstrap", "--outdated", "--profile", harness_key)
         assert code == 1 and "identity_mismatch" in err.splitlines()
 
+    _, out, _ = _run(capfd, "doctor", "--config", str(cfg_dir / "daemon.json"), "--json")
+    assert drift(out) == named
     with _open_ctx_again(ctx) as desk_ctx:
         desk_ctx.apply(claude["proposal_id"])
     guidance.write_bytes(files[guidance])
@@ -497,3 +515,183 @@ def test_powershell_passes_the_printed_path_unchanged(tmp_path: Path) -> None:
         check=True, timeout=60,
     )
     assert json.loads(done.stdout) == list(LITERAL_PATHS)
+
+
+def _drifted(desk: Desk) -> dict[str, str]:
+    from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
+    from superbrain.storage._doctor_reader import read_doctor_snapshot
+
+    snap = read_doctor_snapshot(
+        desk.ctx.data_root, desk.ctx.os_, checkout_root=desk.checkout, config_merger=SharedConfigMergerAdapter()
+    )
+    return {d.rel_path: d.reason for d in snap.bootstrap_drifts}
+
+
+def _add_mine(path: Path) -> None:
+    """What the owner, or the tool on their word, writes beside the brain's part."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".json":
+        text = json.dumps({**json.loads(text), "mine": {"theme": "dark"}}, indent=4)
+    elif path.suffix == ".toml":
+        text += '\n[mcp_servers.super-brain.tools.prepare_task]\napproval_mode = "approve"\n\n[mine]\ntheme = "dark"\n'
+    else:
+        text = f"# mine\n\n{text}\nmore of mine\n"
+    path.write_text(text, encoding="utf-8")
+
+
+WHOLE_FILES = {
+    "claude-code": set[str](), "codex": {".codex/rules/super-brain-layer2.rules"},
+    "opencode": {".opencode/super-brain.md", ".opencode/plugins/super-brain.js"},
+    "antigravity": {".agents/rules/super-brain.md"},
+}
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_doctor_and_the_update_command_agree_on_what_the_owner_wrote_beside_the_brain(
+    desk: Desk, harness: Harness
+) -> None:
+    """F215: only the brain's part counts. A file that is the brain's alone has no other part."""
+    proposal = desk.ctx.svc.get_proposal(desk.install(harness))
+    assert _drifted(desk) == {}
+    for target in proposal.targets:
+        _add_mine(desk.checkout / target.normalized_rel_path)
+    assert _drifted(desk) == dict.fromkeys(WHOLE_FILES[harness], "content_drift")
+    assert desk.states() == {harness: "current"}
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_doctor_names_each_file_whose_managed_part_was_changed_or_lost(desk: Desk, harness: Harness) -> None:
+    """F138."""
+    from superbrain.application._doctor_checks import drift_detail
+    from superbrain.ports.doctor import DoctorBootstrapDrift
+
+    proposal = desk.ctx.svc.get_proposal(desk.install(harness))
+    profile = desk.profiles[harness].name
+    for target in proposal.targets:
+        path, rel = desk.checkout / target.normalized_rel_path, target.normalized_rel_path
+        before = path.read_bytes()
+        changed = before.replace(profile.encode(), b"other.json")
+        if changed == before:
+            changed = before.replace(b"brain", b"brian")
+        assert changed != before
+        for content in (changed, b"\xff\xfe", b"", before + b"x" * 1_048_576):
+            path.write_bytes(content)
+            assert _drifted(desk) == {rel: "content_drift"}, content[:40]
+        path.unlink()
+        assert _drifted(desk) == {rel: "target_missing"}
+        path.write_bytes(before)
+    found = [
+        DoctorBootstrapDrift("p", root, rel, "content_drift", None, None)
+        for root, rel in (("/one", "AGENTS.md"), ("/two", "CLAUDE.md"), ("/one", ".codex/hooks.json"))
+    ]
+    assert drift_detail(found) == (
+        "3 drifted target file(s): AGENTS.md (content_drift), .codex/hooks.json (content_drift) in /one; "
+        "CLAUDE.md (content_drift) in /two"
+    )
+    many = [replace(found[0], target_root=f"/a/rather/long/way/to/checkout-{n}") for n in range(33)]
+    line = drift_detail(many)
+    assert len(line) <= 512 and line.startswith("33 drifted target file(s): ")
+    assert line.endswith(f"; {33 - line.count('AGENTS.md')} more not named here")
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_doctor_looks_at_the_bootstrap_that_was_applied_last(desk: Desk, harness: Harness) -> None:
+    """Not at the one that was made last: the clock may be set back, and an old proposal may be applied late."""
+    with older_brain():
+        desk.install(harness)
+    desk.ctx.clock.advance(timedelta(minutes=-5))
+    desk.install(harness)
+    assert (_drifted(desk), desk.states()) == ({}, {harness: "current"})
+
+
+def test_two_spellings_of_one_checkout_are_one_installation(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older brain took the path as it was typed; updating the last of the two leaves nothing outdated."""
+    with older_brain():
+        old = desk.ctx.svc.get_proposal(desk.install("codex"))
+    new = desk.ctx.svc.get_proposal(desk.install("codex"))
+
+    def typed(proposal: ChangeProposal, root: str) -> ChangeProposal:
+        return replace(proposal, targets=tuple(replace(t, target_root=root) for t in proposal.targets))
+
+    def found(*proposals: ChangeProposal) -> list[tuple[str, str, tuple[str, ...]]]:
+        made = assess_bootstraps(
+            proposals, owner_id=OWNER, read_payload=desk.ctx.svc.read_payload, planner=desk.ctx.planner)
+        return [(i.checkout_root, i.state, i.waiting) for i in made]
+
+    here = str(desk.checkout)
+    there = here.swapcase()
+    waits = typed(replace(new, proposal_id="p-waits", status=ProposalStatus.PENDING), there)
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    assert found(typed(old, there), new, waits) == [(here, "current", ("p-waits",))]
+    monkeypatch.setattr(os.path, "normcase", str)
+    assert len(found(typed(old, there), new)) == 2
+
+
+def _queue(proposal: ChangeProposal, desk: Desk, harness: Harness) -> set[str]:
+    """Every spelling of the queue folder in what the brain would write."""
+    texts = [desk.ctx.svc.read_payload(t.replacement_digest).decode() for t in proposal.targets if t.replacement_digest]
+    return set(re.findall(rf"capture-outbox[\\\\/]+({harness}-[0-9a-f]+)", "".join(texts)))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs a file system that ignores case")
+@pytest.mark.parametrize("harness", HARNESSES)
+@pytest.mark.parametrize("rolled_back", [False, True])
+def test_another_spelling_of_the_checkout_keeps_the_queue_of_the_hooks(
+    desk: Desk, harness: Harness, rolled_back: bool
+) -> None:
+    """F130: a queue of its own would count from 1 again, and the store refuses numbers it already has."""
+    right, wrong = desk.checkout, Path(str(desk.checkout).swapcase())
+    fresh = desk.ctx.propose(harness, wrong, desk.profiles[harness])
+    assert {t.target_root for t in fresh.targets} == {str(right)}
+    for first, later in ((right, wrong), (wrong, right)):
+        with pytest.MonkeyPatch.context() as mp:  # what an older version did: take the path as it was typed
+            mp.setattr(application_bootstrap, "_first_spelling", lambda *_, typed=first: typed)
+            old = desk.ctx.propose(harness, first, desk.profiles[harness])
+            desk.ctx.apply(old.proposal_id)
+        assert len(_queue(old, desk, harness)) == 1
+        if rolled_back:
+            desk.ctx.rollback(old.proposal_id)
+        again = desk.ctx.propose(harness, later, desk.profiles[harness])
+        assert {t.target_root for t in again.targets} == {str(first)}
+        assert _queue(again, desk, harness) == _queue(old, desk, harness)
+        if not rolled_back:
+            assert desk.states() == {harness: "current"}
+            desk.ctx.rollback(old.proposal_id)
+
+
+def test_the_last_bootstrap_of_this_harness_in_this_checkout_gives_the_spelling() -> None:
+    """The same rule where the file system tells the two spellings apart."""
+    proposals: list[Any] = []
+
+    def signed(root: str, *, rel: str = ".mcp.json", status: Any = ProposalStatus.APPLIED, owner: str = OWNER) -> None:
+        proposals.append(SimpleNamespace(
+            owner_id=owner, kind="bootstrap", status=status,
+            targets=(SimpleNamespace(target_root=root, normalized_rel_path=rel),),
+        ))
+
+    def identity(path: Path) -> str:
+        if "gone" in path.parts:
+            raise BrainError(ErrorCode.IO_ERROR, "no such drive")
+        return str(path).casefold()
+
+    def spelling(harness: str = "claude-code") -> str:
+        return str(application_bootstrap._first_spelling(
+            cast(Any, SimpleNamespace(list_proposals_by_apply=lambda: tuple(proposals))),
+            cast(Any, SimpleNamespace(physical=SimpleNamespace(stat_physical_identity=identity))),
+            OWNER, harness, Path("/Work/App"),
+        ))
+
+    assert spelling() == str(Path("/Work/App"))
+    signed("/work/app")
+    signed("/WORK/APP", rel=".codex/config.toml")
+    signed("/work/other")
+    signed("/gone/app")
+    signed("/WORK/app", status=ProposalStatus.REJECTED)
+    signed("/WORK/app", status=ProposalStatus.PENDING)
+    signed("/WORK/app", owner="someone-else")
+    assert (spelling(), spelling("codex")) == (str(Path("/work/app")), str(Path("/WORK/APP")))
+    assert spelling("opencode") == str(Path("/Work/App"))
+    signed("/work/APP", status=ProposalStatus.ROLLED_BACK)
+    assert spelling() == str(Path("/work/app"))  # what is installed still writes to the first queue
+    proposals[:] = proposals[-1:]
+    assert spelling() == str(Path("/work/APP"))

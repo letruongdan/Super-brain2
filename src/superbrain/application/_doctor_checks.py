@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
@@ -10,6 +11,7 @@ from superbrain.ports.doctor import (
     MAX_LIST_FINDINGS_PER_GROUP,
     MAX_REPORT_CHECKS,
     MAX_REPORT_STRING_LEN,
+    DoctorBootstrapDrift,
     DoctorSnapshot,
     DoctorStorageStats,
     PrivacyScannerPort,
@@ -23,6 +25,7 @@ __all__ = [
     "check_identity",
     "check_permissions_privacy_retention",
     "clip_report_str",
+    "drift_detail",
 ]
 
 
@@ -33,6 +36,23 @@ def clip_report_str(text: str, limit: int = MAX_REPORT_STRING_LEN) -> str:
     if limit <= 3:
         return text[:limit]
     return text[: limit - 3] + "..."
+
+
+_ROOM_FOR_THE_REST = 40
+
+
+def drift_detail(drifts: Sequence[DoctorBootstrapDrift]) -> str:
+    """Which files, so that the owner knows where to look (F138), and how many have no room in the line."""
+    by_checkout: dict[str, list[str]] = {}
+    for d in drifts:
+        by_checkout.setdefault(d.target_root, []).append(f"{d.rel_path} ({d.reason})")
+    text, named = f"{len(drifts)} drifted target file(s)", 0
+    for root, files in by_checkout.items():
+        part = f"{'; ' if named else ': '}{', '.join(files)} in {root}"
+        if len(text) + len(part) > MAX_REPORT_STRING_LEN - _ROOM_FOR_THE_REST:
+            break
+        text, named = text + part, named + len(files)
+    return text if named == len(drifts) else f"{text}; {len(drifts) - named} more not named here"
 
 
 @dataclass(frozen=True)
@@ -436,7 +456,7 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             "harness.bootstrap_drift",
             "WARN",
             reason="bootstrap_drift",
-            detail=f"{len(snap.bootstrap_drifts)} drifted target file(s)",
+            detail=drift_detail(snap.bootstrap_drifts),
             remediation=(
                 "Inspect bootstrap drift in checkout and re-plan or rollback via "
                 "`brain review` / `brain bootstrap`."

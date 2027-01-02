@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from superbrain.core._kernel_approval import Layer2State, SignerRecord
+from superbrain.ports.proposals import ConfigMergerPort
 
 MAX_CAS_SAMPLE_BLOBS = 64
 MAX_CAS_SAMPLE_BYTES = 16 * 1024 * 1024
@@ -455,4 +456,5 @@ class DoctorSnapshotReaderPort(Protocol):
         privacy_scanner: PrivacyScannerPort | None = None,
         capture_probe: CaptureDoctorProbePort | None = None,
         limits: DoctorScanLimits | None = None,
+        config_merger: ConfigMergerPort | None = None,
     ) -> DoctorSnapshot: ...

@@ -157,12 +157,36 @@ def resolve_refresh_sources(store: Store, policy: PolicyStore, payload: bytes, *
     return canonical_json({"events": records, "task_id": task_id})
 
 
+_LIFECYCLE_KINDS = tuple(sorted(EVENT_KINDS_ENDING_SESSION | EVENT_KINDS_RESUMING_SESSION))
+
+
+def _came_after_newer_news(db: sqlite3.Connection, session: SessionRecord, event: CaptureEventRecord) -> bool:
+    """Whether the session is known to have ended or come back later than ``event`` says it did.
+
+    The hook and the MCP server deliver the same queue, so an end can arrive after the resume that followed it. Within
+    a queue the numbers tell the order, whatever the clock did; only between two queues are the times compared.
+    """
+    rows = db.execute(
+        "SELECT producer_stream, sequence, recorded_at FROM capture_events "
+        "WHERE repo_id = ? AND checkout_id = ? AND session_ref = ? "
+        f"AND kind IN ({', '.join('?' * len(_LIFECYCLE_KINDS))})",
+        (session.repo_id, session.checkout_id, session.session_ref, *_LIFECYCLE_KINDS),
+    ).fetchall()
+    at = parse_iso_utc(event.recorded_at)
+    return any(
+        sequence > event.sequence if stream == event.producer_stream else parse_iso_utc(str(recorded_at)) > at
+        for stream, sequence, recorded_at in rows
+    )
+
+
 def _advance_session_in_tx(db: sqlite3.Connection, session: SessionRecord, event: CaptureEventRecord) -> None:
     """Liveness and end/resume transitions of ``session`` for one new event."""
     cur_last_dt = parse_iso_utc(session.last_event_at)
     ev_dt = parse_iso_utc(event.recorded_at)
     next_last = event.recorded_at if ev_dt >= cur_last_dt else session.last_event_at
-    if event.kind in EVENT_KINDS_ENDING_SESSION:
+    if event.kind in _LIFECYCLE_KINDS and _came_after_newer_news(db, session, event):
+        next_state, next_ended_at = session.state.value, session.ended_at
+    elif event.kind in EVENT_KINDS_ENDING_SESSION:
         next_state, next_ended_at = SessionState.ENDED.value, event.recorded_at
     elif session.state is SessionState.ENDED:
         if event.kind in EVENT_KINDS_RESUMING_SESSION:

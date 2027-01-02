@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from superbrain.composition._config_merger import LazyConfigMerger
 from superbrain.composition._daemon_doctor_commit import (
     DoctorFences,
     _CompletedDoctorProbe,
@@ -252,6 +253,7 @@ def _run_worker(
                 expected_store_id=fences.store_id,
                 privacy_scanner=self._scanner,
                 capture_probe=self._fix_hooks.capture_probe,
+                config_merger=LazyConfigMerger(),
             )
         sp2 = self._sp2_probe(root.root, checkout_root) if self._sp2_probe is not None else None
     except BrainError as err:
