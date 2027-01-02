@@ -248,14 +248,9 @@ def read_held_blob_or_none(
         return None
     if digest not in active_held_digests(db, holder_kind, holder_id, now=now):
         return None
-    if policy.is_quarantined(digest):
+    if policy.is_quarantined(digest) or not cas.blob_intact(digest):
         return None
-    try:
-        return cas.read(digest)  # checks the place and the digest itself: one reading of the file, not two
-    except BrainError as err:
-        if err.code in (ErrorCode.NOT_FOUND, ErrorCode.INTEGRITY_FAILURE):
-            return None
-        raise
+    return cas.read(digest)
 
 
 def _meta_text(entry: LedgerEntry, name: str) -> str:

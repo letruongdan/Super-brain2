@@ -22,9 +22,8 @@ Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào.
 | F227 | Mã do brain tạo không phải bí mật | Bỏ qua khi cả giá trị JSON đúng là mã sự kiện hoặc mã dòng hook |
 | F146 | Hai lần chạy cùng một lệnh thì so được với nhau, trừ khi trong lệnh có bí mật | Cổng riêng tư của sự kiện dùng luật `allow_code_tokens` đang dùng cho skill và bài học. Chỉ nới luật chuỗi ngẫu nhiên; mẫu bí mật, `tên=giá trị` và dòng có tên bí mật vẫn bị che như trước |
 | F154 | Kết quả mà công cụ nói rõ thì báo cáo hiểu đúng | `noOutputExpected` không bắt buộc; nhận `persistedOutputPath` và `persistedOutputSize`. Trường lạ khác vẫn là không rõ |
-| F148 (một phần) | Mỗi file chỉ đọc một lần cho một câu hỏi | `read_held_blob_or_none` để `read` tự kiểm vị trí và mã băm |
 
-**Cách đã loại.** F146: lưu mã băm của lệnh gốc (lệnh ngắn bị dò ngược được). F201: brain tự đóng việc khi có `success` (một việc có thể gồm nhiều lần áp dụng, và lời agent khai không phải bằng chứng). F96: lưu vị trí đã quét (thêm trạng thái phải khôi phục và khóa); quét hết mỗi lần (kho lớn dần). F227: bỏ qua mọi chuỗi giống UUID (giấu được bí mật có dạng đó).
+**Cách đã loại.** F234: bỏ lần đọc thứ hai của mỗi file (đổi cách báo lỗi đọc mà job, bài học và doctor dựa vào; 16 test hỏng, nên đã hoàn lại). F146: lưu mã băm của lệnh gốc (lệnh ngắn bị dò ngược được). F201: brain tự đóng việc khi có `success` (một việc có thể gồm nhiều lần áp dụng, và lời agent khai không phải bằng chứng). F96: lưu vị trí đã quét (thêm trạng thái phải khôi phục và khóa); quét hết mỗi lần (kho lớn dần). F227: bỏ qua mọi chuỗi giống UUID (giấu được bí mật có dạng đó).
 
 ## Các chỗ cùng loại đã soát
 
@@ -48,7 +47,7 @@ Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào.
 | 7. Không rõ thì từ chối | fixed here: file không đọc được, danh sách không đọc được đều là WARN, không phải sạch |
 | 8. Cái gì đã rời máy | holds: báo cáo chỉ nêu ID và số đếm |
 | 9. Bên ngoài tiến trình | holds: tên file nhật ký được đối chiếu cả tên, link không được đi theo |
-| 10. Test | fixed here: 9 lần phá mã của F9 và phần doctor, bị bắt cả 9. Phần thêm sau: 4 lần, 3 lần bị bắt ngay, lần còn lại (F148) nay có test |
+| 10. Test | fixed here: 9 lần phá mã của F9 và phần doctor, bị bắt cả 9. Phần F146 và F154: 3 lần, bị bắt cả 3 |
 | 11. Tài liệu | fixed here: đặc tả 7.3 và 13, runbook doctor và cài đặt, sổ việc hoãn |
 
 ## W10 đến W12: đối chiếu với kho thật
