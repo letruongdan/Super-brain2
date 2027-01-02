@@ -12,6 +12,7 @@ from superbrain.ports.doctor import (
     MAX_REPORT_CHECKS,
     MAX_REPORT_STRING_LEN,
     DoctorBootstrapDrift,
+    DoctorSkillStats,
     DoctorSnapshot,
     DoctorStorageStats,
     PrivacyScannerPort,
@@ -407,6 +408,31 @@ def _check_lessons(stats: DoctorStorageStats | None, b: CheckBuilder) -> None:
         b.add("lessons", "lessons.status", "PASS", reason="ok", detail=detail)
 
 
+def _check_skills(stats: DoctorSkillStats | None, b: CheckBuilder) -> None:
+    """Skills that wait for the owner (spec 13), and skills whose files cannot be read back."""
+    if stats is None:
+        b.add("skill", "skill.status", "WARN", reason="schema_unreadable", detail="skills could not be counted")
+        return
+    detail = ", ".join(f"{stats.by_state.get(name, 0)} {name}" for name in ("active", "pending_approval", "dormant"))
+    if stats.unchecked_files:
+        detail += f", {stats.unchecked_files} file(s) not checked for damage"
+    if stats.damaged:
+        named = ", ".join(stats.damaged[:MAX_LIST_FINDINGS_PER_GROUP])
+        b.add(
+            "skill", "skill.status", "FAIL", reason="skills_damaged",
+            detail=f"{detail}, {len(stats.damaged)} damaged: {named}",
+            remediation="Use `brain restore` with a store backup that has them, or withdraw them with "
+            "`brain skill remove`.",
+        )
+    elif stats.by_state.get("pending_approval", 0):
+        b.add(
+            "skill", "skill.status", "WARN", reason="skills_waiting", detail=detail,
+            remediation="Run `brain skill list` to see the skills that wait for your decision.",
+        )
+    else:
+        b.add("skill", "skill.status", "PASS", reason="ok", detail=detail)
+
+
 def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
     """Emit ``harness``, ``capture``, ``jev``, ``index``, ``lessons``, and ``skill`` checks."""
     if snap.terminal_channel_eligible:
@@ -522,4 +548,4 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
 
     b.add("index", "index.status", "PASS", reason="deferred_sp_scope", detail="semantic index probes deferred to SP3")
     _check_lessons(snap.storage_stats, b)
-    b.add("skill", "skill.status", "PASS", reason="deferred_sp_scope", detail="skill probes deferred to SP4")
+    _check_skills(snap.skill_stats, b)

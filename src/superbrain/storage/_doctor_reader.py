@@ -46,6 +46,7 @@ from superbrain.storage._doctor_probes import (
     run_capture_probe_bounded,
     run_privacy_rescan,
 )
+from superbrain.storage._doctor_skills import probe_skills
 from superbrain.storage._doctor_targets import inspect_target
 from superbrain.storage._proposal_codec import decode_proposal
 from superbrain.storage._proposal_schema import PROPOSALS_BY_APPLY
@@ -478,6 +479,10 @@ def read_doctor_snapshot(
             store_safe=store_ok, policy_safe=policy_ok, cas_safe=cas_ok,
             store_conn=store_conn, policy_conn=policy_conn,
         )
+        skill_stats = probe_skills(
+            store_conn if store_ok and store_readable else None, policy_conn if policy_ok and policy_readable else None,
+            root.cas_dir, os_, room=scan_limits.max_cas_sample_bytes if cas_ok else 0, errors=errors,
+        )
         privacy_canaries: tuple[PrivacyCanaryProbeResult, ...] = (
             privacy_scanner.check_canary_channels() if privacy_scanner is not None else ()
         )
@@ -507,7 +512,8 @@ def read_doctor_snapshot(
             active_turn_intents=turn_intents, incomplete_journals=incomplete_journals,
             permission_problems=tuple(perm_problems), ancestor_permission_problems=tuple(ancestor_problems),
             backup_permission_problems=tuple(backup_problems), daemon_stats=daemon_stats,
-            identity_stats=identity_stats, storage_stats=storage_stats, retention_stats=retention_stats,
+            identity_stats=identity_stats, storage_stats=storage_stats, skill_stats=skill_stats,
+            retention_stats=retention_stats,
             privacy_canaries=privacy_canaries, privacy_rescan=privacy_rescan,
             capture_probe_result=capture_result, jev_stats=jev_stats, limits=scan_limits,
         )

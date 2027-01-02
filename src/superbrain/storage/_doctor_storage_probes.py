@@ -42,8 +42,10 @@ from superbrain.storage.workspaces import (
 
 __all__ = [
     "check_pair_projection_parity",
+    "damaged_texts",
     "is_link_entry",
     "probe_storage_and_retention",
+    "read_policy_blocks",
     "table_exists",
 ]
 
@@ -238,12 +240,12 @@ def _check_sqlite_integrity(
             opened.close()
 
 
-def _damaged_lessons(
-    cas_dir: Path, os_: OsAdapters, lessons: list[tuple[str, str, str]], room: int, errors: list[str]
+def damaged_texts(
+    cas_dir: Path, os_: OsAdapters, texts: list[tuple[str, str]], room: int, errors: list[str], *, kind: str
 ) -> tuple[tuple[str, ...], int]:
-    """The lessons whose text is missing or changed, and how many were not checked: unreadable now, or out of room."""
+    """Who has a text that is missing or changed, and how many were not checked: unreadable now, or out of room."""
     damaged, unchecked = list[str](), 0
-    for lesson_id, digest, _state in lessons:
+    for owner, digest in texts:
         if room <= 0:
             unchecked += 1
             continue
@@ -252,11 +254,11 @@ def _damaged_lessons(
             if file_digest(path) == digest:
                 room -= os.path.getsize(path)
             else:
-                damaged.append(lesson_id)
+                damaged.append(owner)
         except (BrainError, OSError) as exc:
             unchecked += 1
             if unchecked <= MAX_LIST_FINDINGS_PER_GROUP:
-                errors.append(f"lesson text read error {lesson_id}: {describe_exception(exc)}")
+                errors.append(f"{kind} text read error {owner}: {describe_exception(exc)}")
     return tuple(damaged), unchecked
 
 
@@ -351,7 +353,7 @@ def _probe_latest_backup(
     return bak_id, bak_age_s, bak_valid, bak_detail
 
 
-def _read_policy_blocks(pdb: sqlite3.Connection) -> tuple[set[tuple[str, str]], set[str]]:
+def read_policy_blocks(pdb: sqlite3.Connection) -> tuple[set[tuple[str, str]], set[str]]:
     tombstones: set[tuple[str, str]] = set()
     quarantined: set[str] = set()
     if table_exists(pdb, "tombstones"):
@@ -374,7 +376,7 @@ def check_pair_projection_parity(
     if not os.path.lexists(store_db_path) or not os.path.lexists(policy_db_path):
         return False, "store or policy database missing"
     with contextlib.closing(open_readonly(policy_db_path, scratch_dir=scratch_dir)) as pdb:
-        tombstones, quarantined = _read_policy_blocks(pdb)
+        tombstones, quarantined = read_policy_blocks(pdb)
     with contextlib.closing(open_readonly(store_db_path, scratch_dir=scratch_dir)) as sdb:
         if not table_exists(sdb, "ledger"):
             return False, "ledger table missing"
@@ -420,13 +422,9 @@ def probe_storage_and_retention(
     if policy_readable and os.path.exists(root.policy_db):
         opened_pdb: sqlite3.Connection | None = None
         try:
-            if policy_conn is None:
-                opened_pdb = open_readonly(root.policy_db, scratch_dir=scratch)
-                pdb = opened_pdb
-            else:
-                opened_pdb = None
-                pdb = policy_conn
-            tombstone_set, quarantine_set = _read_policy_blocks(pdb)
+            pdb = policy_conn if policy_conn is not None else open_readonly(root.policy_db, scratch_dir=scratch)
+            opened_pdb = None if policy_conn is not None else pdb
+            tombstone_set, quarantine_set = read_policy_blocks(pdb)
             if table_exists(pdb, "lesson_revocations"):
                 closed_lessons = {str(i) for (i,) in pdb.execute("SELECT lesson_id FROM lesson_revocations").fetchall()}
             if table_exists(pdb, "intents"):
@@ -441,6 +439,7 @@ def probe_storage_and_retention(
             if opened_pdb is not None:
                 opened_pdb.close()
 
+    text_room = limits.max_cas_sample_bytes if cas_safe else 0
     held_digests_set: set[str] = set()
     held_holders_set: set[tuple[str, str]] = set()
     grace_released_digests: set[str] = set()
@@ -475,9 +474,8 @@ def probe_storage_and_retention(
                     and body not in quarantine_set
                 ]
                 lessons_by_state = Counter(state for _id, _body, state in open_lessons)
-                damaged_lessons, unchecked_lessons = _damaged_lessons(
-                    root.cas_dir, os_, open_lessons, limits.max_cas_sample_bytes if cas_safe else 0, errors
-                )
+                damaged_lessons, unchecked_lessons = damaged_texts(
+                    root.cas_dir, os_, [(one, body) for one, body, _ in open_lessons], text_room, errors, kind="lesson")
             if table_exists(sdb, "applied_intents"):
                 applied_set = {str(i) for (i,) in sdb.execute("SELECT intent_id FROM applied_intents").fetchall()}
             if table_exists(sdb, "ledger"):

@@ -55,6 +55,7 @@ __all__ = [
     "DoctorSchemaVersions",
     "DoctorSnapshot",
     "DoctorSnapshotReaderPort",
+    "DoctorSkillStats",
     "DoctorStorageStats",
     "DoctorTurnIntentInfo",
     "MAX_CAS_SAMPLE_BLOBS",
@@ -346,6 +347,16 @@ class DoctorIdentityStats:
 
 
 @dataclass(frozen=True)
+class DoctorSkillStats:
+    """Skills that are in use, wait for the owner, or are kept for a repository that pinned them."""
+
+    by_state: Mapping[str, int]
+    damaged: tuple[str, ...] = ()
+    """Skills with a file that is missing or changed on disk."""
+    unchecked_files: int = 0
+
+
+@dataclass(frozen=True)
 class DoctorStorageStats:
     """Read-only SQLite, WAL, CAS, ledger/projection, backup, disk, and durability observations."""
 
@@ -435,6 +446,7 @@ class DoctorSnapshot:
     daemon_stats: DoctorDaemonStats | None = None
     identity_stats: DoctorIdentityStats | None = None
     storage_stats: DoctorStorageStats | None = None
+    skill_stats: DoctorSkillStats | None = None
     retention_stats: DoctorRetentionStats | None = None
     privacy_canaries: tuple[PrivacyCanaryProbeResult, ...] = ()
     privacy_rescan: PrivacyRescanSummary | None = None
