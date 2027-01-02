@@ -138,7 +138,7 @@
     "tests/integration/test_apply_backup_mode_part2.py": "sha256:187c0cd762b64f2ae0b6d1f2ef7a18cee98390fc101c7d78b6f17c2858e9f76f",
     "tests/integration/test_apply_journal_crash_matrix.py": "sha256:d87c0d3212d252e9fe5c12e9a7bf3dd5b157bf974d64c53c09abb70c87b453b6",
     "tests/integration/test_apply_journal_e2e.py": "sha256:b0391d4b65f359ea7fbf1bee488bd2361335d8df9702749eef954f3f3c03121c",
-    "tests/integration/test_brain_autostart.py": "sha256:c36acb1c5258ac58f64fb8076eafaf3843f54d160d11f0a349436e7377527f11",
+    "tests/integration/test_brain_autostart.py": "sha256:53a3f3d82e2619250b9a9bb638b9068fe4ef6f014f88ced2f93a31b63cdb2da2",
     "tests/integration/test_capture_ack_and_crash_matrix.py": "sha256:834a702ae960b643d9068e24bb336d42b5ebcb2cf27ebd441ddda436f190a9b6",
     "tests/integration/test_capture_drain.py": "sha256:2bb4c041be89dcf1da038b4e3fd4256b74251f6f09ff4c6be96d5a19b0adf799",
     "tests/integration/test_capture_mcp_coexistence.py": "sha256:2800dd8874bd92d081684344ba2f22950a3f30f29795e838472d1770391af117",

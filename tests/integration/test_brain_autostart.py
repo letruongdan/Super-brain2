@@ -93,7 +93,10 @@ def test_a_tool_opens_the_brain_again_after_it_died_and_stop_holds_it_closed(bra
     assert brain.open()  # it outlives the session that started it
     first = _pid_of_brain(brain)
 
-    os.kill(first, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+    if sys.platform == "win32":
+        os.kill(first, signal.SIGTERM)  # ends it at once there
+    else:
+        os.kill(first, signal.SIGKILL)
     deadline = time.monotonic() + 10
     while brain.open() and time.monotonic() < deadline:
         time.sleep(0.05)
