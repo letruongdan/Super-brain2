@@ -89,6 +89,17 @@ Bảng lens của phần sửa: 1 holds (mỗi lệnh một thao tác trên mộ
 
 Bảng lens của phần sửa: 7 fixed here; 4 holds (mọi chỗ dùng một hàm); 10 holds (test chèn lỗi vào lần xem, cho tự mở và `serve`); 1, 2, 3, 5, 6, 8, 9, 11 not applicable (không đổi file, thứ tự ghi, quyền hay lời gọi ra ngoài).
 
+## Codex review lần 4, cả nhánh so với `main` (bốn điểm, đều nhận)
+
+`brain autostart / lens 5, 6, 7 và 4: round 4 (area total: 4)`. Điểm mới trong khu vực này ở lần sau là mốc dừng: trình chủ dự án, không vá nữa. Lần này không thêm file, cờ hay trạng thái nào.
+
+1. **[P1] Tắt tự chạy trong lúc đang dò brain thì brain vẫn mở.** Bất biến: *sự đồng ý được đọc ngay trước khi mở, không phải trước một việc mất vài giây.* Sửa: đọc lại sau khi dò. Đã soát: lúc chờ mở đã đọc lại mỗi vòng; lệnh dừng được kiểm thêm lần nữa khi brain giữ khóa. Lệnh `off` gõ sau khi tiến trình đã được tạo thì brain đó vẫn mở, như runbook ghi: brain đang chạy thì vẫn chạy.
+2. **[P2] Profile của công cụ ghi được trạng thái dừng.** Bất biến: *lệnh của chủ bị từ chối thì không đổi gì.* Sửa: `config_beside(owners=True)` từ chối profile có gắn repo, trước lần ghi đầu. Đã soát: `start`, `stop`, xem và đặt `autostart`. Tự mở vẫn nhận profile của công cụ.
+3. **[P2] Tạo tiến trình thất bại thì không nghỉ.** Bất biến: *mọi lần mở không thành đều nghỉ 60 giây.* Sửa: đặt hạn nghỉ trước khi mở, bỏ khi brain trả lời.
+4. **[P2] Câu trả lời rõ ràng vướng file cũ bị hỏng.** Bất biến: *ghi một câu trả lời mới không cần đọc câu cũ.* Sửa: có `--autostart` thì ghi thẳng. Không có thì file hỏng được coi như chưa ai được hỏi: hỏi lại, không có ai ở cửa sổ lệnh thì là không. Đã soát: `brain autostart on|off` đã đúng.
+
+Bảng lens của phần sửa: 4, 5, 6, 7 fixed here; 1 holds (từ chối xảy ra trước lần ghi đầu); 2, 3, 8 not applicable (không đổi file, định dạng hay lời gọi ra ngoài); 9 holds (hạn nghỉ gồm cả lỗi của hệ điều hành); 10 holds (test cho từng bất biến, có cặp thuận và nghịch); 11 fixed here.
+
 ## Việc kèm theo
 
 - **C6:** brain tự bắt tay TLS một lần trong bộ nhớ trước khi công bố địa chỉ. Đây là cách sửa cho nguyên nhân nghi ngờ, chưa chứng minh trên CI.

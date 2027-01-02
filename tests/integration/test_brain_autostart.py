@@ -215,12 +215,59 @@ def test_only_start_ends_a_stop(trusted_tmp: Path, before: bool | None) -> None:
     assert BrainKeeper(home.profile, home.os, launch=cast(Any, started.append)).ensure() is False and started == []
 
 
-def test_a_damaged_setting_is_mended_by_choosing_again(trusted_tmp: Path) -> None:
+def test_a_damaged_setting_is_mended_by_choosing_again(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = Connected(trusted_tmp)
+    monkeypatch.setattr(connect_entry, "ask_autostart", lambda: None)
     home.choose(YES)
+    (home.cfg / "autostart.json").write_bytes(b"{}")
+    assert connect_entry._settle_autostart(home.cfg, None, home.os) is False  # nobody at a terminal to ask
+    assert connect_entry._settle_autostart(home.cfg, True, home.os) is True
+    assert read_autostart(home.cfg, home.os) is YES
     (home.cfg / "autostart.json").write_bytes(b"{}")
     control_entry._run("autostart", "on", home.operator, home.os)
     assert read_autostart(home.cfg, home.os) is YES
+
+
+@pytest.mark.parametrize(("command", "choice"), [("start", None), ("stop", None), ("autostart", "on")])
+def test_the_profile_of_a_tool_controls_nothing(trusted_tmp: Path, command: str, choice: str | None) -> None:
+    home = Connected(trusted_tmp)
+    hold_closed(home.cfg, home.os)
+    before = sorted(home.cfg.iterdir())
+    with pytest.raises(BrainError) as err:
+        control_entry._run(command, choice, home.profile, home.os)
+    assert err.value.code is ErrorCode.UNAUTHENTICATED and sorted(home.cfg.iterdir()) == before
+    _autostart.let_open(home.cfg)
+    with pytest.raises(BrainError):
+        control_entry._run(command, choice, home.profile, home.os)
+    assert not is_held(home.cfg)
+
+
+def test_a_no_given_while_the_brain_is_looked_for_counts(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Connected(trusted_tmp)
+    home.choose(YES)
+
+    def owner_says_no(*_args: object) -> bool:
+        home.choose(NO)
+        return False
+
+    monkeypatch.setattr(_autostart, "is_answering", owner_says_no)
+    started: list[Path] = []
+    assert BrainKeeper(home.profile, home.os, launch=cast(Any, started.append)).ensure() is False and started == []
+
+
+def test_a_launch_that_fails_is_not_tried_at_every_call(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    home.choose(YES)
+    tried: list[Path] = []
+
+    def refused(config: Path) -> Any:
+        tried.append(config)
+        raise PermissionError("injected")
+
+    keeper = BrainKeeper(home.profile, home.os, launch=refused)
+    assert [keeper.ensure() for _ in range(3)] == [False] * 3 and len(tried) == 1
 
 
 def test_a_brain_launched_before_a_stop_cannot_open_after_it(

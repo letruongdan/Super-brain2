@@ -44,7 +44,7 @@ def _lock_held(config_dir: Path, os_: OsAdapters) -> bool:
 
 
 def start_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _START_WAIT_S) -> None:
-    config_beside(profile, os_)
+    config_beside(profile, os_, owners=True)
     config_dir = profile.parent
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
     let_open(config_dir)
@@ -62,7 +62,7 @@ def start_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _START_WAIT_S
 
 def stop_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _STOP_WAIT_S) -> bool:
     """Close the brain and wait until its store is free; ``False`` if it was closed already."""
-    config_beside(profile, os_)
+    config_beside(profile, os_, owners=True)
     config_dir = profile.parent
     hold_closed(config_dir, os_)  # first: a tool would open it again at once
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
@@ -108,7 +108,7 @@ def _parse(args: Sequence[str]) -> tuple[str, str | None, Path] | None:
 
 
 def _run(command: str, choice: str | None, profile: Path, os_: OsAdapters) -> dict[str, JsonValue]:
-    config_beside(profile, os_)  # a wrong path must not create a setting beside it
+    config_beside(profile, os_, owners=True)  # a wrong path must not create a setting beside it
     config_dir = profile.parent
     if command == "start":
         start_brain(profile, os_)

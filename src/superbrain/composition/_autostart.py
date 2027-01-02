@@ -119,12 +119,15 @@ def ask_autostart() -> bool | None:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
-def config_beside(profile_path: Path, os_: OsAdapters) -> DaemonConfig:
+def config_beside(profile_path: Path, os_: OsAdapters, *, owners: bool = False) -> DaemonConfig:
     """The daemon configuration beside a profile, refused unless both name the same brain.
 
     ``brain init`` writes them into one folder; a profile copied elsewhere must not act on the brain it lies beside.
+    With ``owners``, a coding tool's profile is refused too: the brain would refuse it, but only after files changed.
     """
     profile = read_client_profile(profile_path, os_)
+    if owners and profile.workspace is not None:
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "this is the profile of a coding tool, not the operator profile")
     config = read_daemon_config(profile_path.parent / CONFIG_NAME, os_)
     endpoint = os.path.normcase(config.data_root / ENDPOINT_NAME)
     if profile.expected_store_id != config.expected_store_id or os.path.normcase(profile.endpoint_path) != endpoint:
@@ -207,11 +210,14 @@ class BrainKeeper:
             return True
         if time.monotonic() < self._not_before:
             return False
+        if not self._allowed():  # asking took seconds if the address was an old one, and the owner may have said no
+            return False
+        self._not_before = time.monotonic() + _RETRY_AFTER_S  # whatever goes wrong below
         if self._started is None or self._started.poll() is not None:
             self._started = self._launch(self._profile.parent / CONFIG_NAME)
         if wait_until_answering(self._profile, self._os, deadline_ns, give_up=lambda: not self._allowed()):
+            self._not_before = 0.0  # it may die at any time, and then opens again at once
             return True
-        self._not_before = time.monotonic() + _RETRY_AFTER_S
         _LOGGER.warning("the brain did not open in time; `brain start` says why")
         return False
 

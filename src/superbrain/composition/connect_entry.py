@@ -271,15 +271,19 @@ def _settle_autostart(config_dir: Path, answer: bool | None, os_: OsAdapters) ->
 
     Nobody at the terminal is a no for now and is not recorded, so the next connection asks again.
     """
-    known = read_autostart(config_dir, os_)
     if answer is None:
+        try:
+            known = read_autostart(config_dir, os_)
+        except BrainError as err:
+            if err.code is not ErrorCode.INVALID_INPUT:
+                raise
+            known = None  # damaged: what it said is lost, so ask as if nobody had
         if known is not None:
             return known
         answer = ask_autostart()
         if answer is None:
             return False
-    if known is not answer:
-        write_autostart(config_dir, answer, os_)
+    write_autostart(config_dir, answer, os_)
     return answer
 
 
