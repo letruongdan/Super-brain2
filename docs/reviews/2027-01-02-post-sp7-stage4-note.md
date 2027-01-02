@@ -164,3 +164,17 @@ Hai mục P2 mới cùng do trạng thái WARN của `permissions.tree` thêm �
 **Kiểm.** Linux: 8.225 đạt, một test hỏng sẵn trong container. Phá mã 6 lần, bị bắt cả 6.
 
 Lens: 4, 7, 9, 11 fixed here; 5 holds: báo cáo cũ chỉ được dùng lại khi khớp quyền hiện tại; 1, 2, 3, 6, 8, 10 holds: không thêm kho, quyền hay cách gửi dữ liệu. Vòng 5 ở một trong hai khu vực là mốc dừng: khi đó chủ chọn cách làm.
+
+## Vòng 5: so với main (`52509a77`)
+
+**Codex: MERGE OK.** Windows: 558 đạt, không hỏng. Bản sao kho thật: 7.131 file, không file nào bị nghi; 440 bí mật giả đều bị bắt; doctor 4 lần, mỗi lần dưới 3 giây.
+
+| Ca, trên cùng bản sao kho và quyền Windows thật | Main hiện nay | PR này |
+|---|---|---|
+| Kho khỏe | fail: báo nhầm lộ bí mật | warn, chỉ do bản sao có trước lúc ký cấu hình |
+| Một file mở cho mọi người | fail, đúng mục quyền | fail, đúng mục quyền |
+| Thêm một thư mục không liệt kê được | fail, đổ cho database | fail `could_not_check`, database PASS |
+| Một file đề xuất không đọc được | fail, đổ cho database; phần so cấu hình PASS sai | warn, nói đúng file; vẫn so phần còn lại |
+| `cas` không liệt kê được | fail, đổ cho database; hai mục PASS sai | fail `could_not_check`; các mục liên quan WARN |
+
+Còn bốn mục P3 (`doctor skill status` / 5, 7: vòng 5, tổng 5), chỉ gặp khi một file bị từ chối hoặc biến mất đúng lúc quét. Khu vực này đã tới **mốc dừng**, nên không vá thêm: ghi ở F235, chủ dự án chọn nhận giới hạn hay làm lại phần đọc đề xuất. Hai mục có từ main; hai mục mới nhẹ tay hơn hoặc nêu sai tên file trong một lần quét, đổi lại main báo database hỏng ở cùng lỗi đó.
