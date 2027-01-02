@@ -12,20 +12,20 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 **Trạng thái.** `[ ]` chưa làm · `[~]` đã chấp nhận rủi ro, chỉ mở lại khi điều kiện xảy ra · `[x]` xong.
 **Mức.** Cao: chặn một mốc hoặc một tính năng · Vừa: ảnh hưởng độ tin cậy · Thấp: nhỏ hoặc hiếm.
 
-## Thống kê (2026-12-26)
+## Thống kê (2027-01-02)
 
 | Nhóm | Chưa làm | Đã chấp nhận rủi ro |
 |---|---|---|
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 12 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
-| E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 145 | 3 |
-| G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **181** | **24** |
+| E. Hệ điều hành và host | 8 | 0 |
+| F. Sản phẩm và quyết định còn mở | 178 | 3 |
+| G. Việc nhỏ từ SP1 đến SP4 | 5 | 0 |
+| **Tổng** | **211** | **24** |
 
-Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
+Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng. Bảng đếm từ các dòng `[ ]` và `[~]` bên dưới.
 
 ## A. Đóng SP4
 
@@ -73,6 +73,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C11 | Thấp | `test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arbiter_callback_blocks` lỗi một lần trên Ubuntu 3.11 (run 51693837725, PR 31, không sửa phần này): trong 1,43 giây thật, luồng dừng chưa tới bước chờ luồng phân xử. Chạy lại thì đạt; chạy riêng 15 lần trên Linux không gặp. Chưa rõ nguyên nhân, nghi máy CI chậm. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 31 |
 | [x] | C12 | Thấp | `test_p2_6_restore_fences_and_drops_pending_retry_without_executing_stale_work` hỏng một lần trên macOS 3.14 (`_pending_settle` là None), chạy lại thì đạt | Đọc mã: test chờ bộ đếm lỗi giả, nhưng bộ đếm tăng trước khi `_complete_and_publish` ghi `_pending_settle`, nên máy chậm đọc sớm. Sửa test: chờ chính `_pending_settle`. Đã sửa 2027-01-01, chỉ đổi test: ép race thì bản cũ hỏng, bản mới đạt | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51709538897/job/159850158464) |
 | [ ] | C13 | Thấp | `test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end` nhạy với tải máy: máy bận thì hook hết hạn (lúc đó là 2 giây, nay là 6) và ghi gap `hook_timeout` thay cho sự kiện. Trên máy Windows của chủ: chạy riêng 8/8 đạt, chạy 8 bản cùng lúc thì 7 bản hỏng. Chưa so với `main` ở cùng mức tải. | Khi gặp trên CI | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
+| [ ] | C14 | Thấp | `test_a_tool_opens_the_brain_again_after_it_died...` (`test_brain_autostart.py`) hỏng một lần trên Windows 3.11 (run 53251553307): hai mã tiến trình bằng nhau. Đọc mã: `_pid_of_brain` lấy dòng `daemon ready` cuối cùng, mà dòng của brain thứ hai được ghi chậm hơn câu trả lời của nó một chút. Lỗi của test, chưa dựng lại. | Lần đổi niêm phong test kế tiếp: chờ tới khi thấy mã khác mã đầu | lượt CI của `f3250d7a` |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 
@@ -338,6 +339,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F218 | Vừa | Dùng thật OpenCode và Antigravity vài ngày: bàn giao và dùng lại skill trong việc thật, gọi tool của brain từ `agy` ở màn hình tương tác, Antigravity desktop, độ trễ của hook. | Trong việc hằng ngày, không dựng tình huống giả | [báo cáo đóng SP7](reviews/2027-01-01-sp7-closure.md) |
 | [ ] | F219 | Thấp | Giới hạn của việc tự mở brain. (1) `brain stop`, `start`, `autostart` không cần chữ ký và chưa nằm trong danh sách lệnh phải hỏi chủ, nên agent chạy được; chúng không đọc hay đổi tri thức. (2) Brain không mở được thì công cụ chỉ thấy `daemon_unavailable` sau tối đa 15 giây; lý do chỉ hiện khi chạy `brain serve`. (3) Quên `brain start` sau `brain stop` thì brain đóng mãi. (4) Hook không mở brain; sự kiện chờ trong hàng đợi tới khi công cụ mở brain. (5) Brain do Codex mở tắt theo Codex, vì Codex cấm tiến trình con rời nhóm của nó; công cụ đang gọi dở đúng lúc đó nhận kết quả không rõ, lần gọi sau mở lại brain. Mở bằng `brain start` thì không bị. (6) `brain start` thua khóa của một lệnh khác mà lệnh đó nhả khóa ngay trước lượt xem kế tiếp thì báo `daemon_unavailable`; gõ lại thì mở. (7) Kiểm mã kho khi kho còn dở lần ghi cuối có thể đổi file chỉ mục tạm `policy.db-shm`, kể cả của kho bị từ chối; `policy.db` và `-wal` không đổi. (8) Chứng chỉ là Base64 đúng nhưng nội dung sai thì `brain start` báo `daemon_unavailable`; `brain serve` báo đúng `invalid_input`. (9) `test_start_opens_the_brain_once_another_command_lets_go_of_the_store` treo thay vì đỏ nếu sau này brain không mở được trong test đó. | Khi gặp trong dùng thật | [ghi chú](reviews/2027-01-02-brain-always-open-note.md) |
 | [ ] | F220 | Thấp | Giới hạn của sao lưu. (1) Bản sao nằm cùng ổ với kho; chưa chép sang ổ khác và chưa mã hóa. (2) Mỗi bản là bản đầy đủ, 7 bản mỗi loại. (3) Brain tắt giữa lúc sao lưu thì để lại một thư mục dở; sau 24 giờ nó được đổi tên `.incomplete` và không tự xóa. (4) Gọi `brain backup` trên 7 lần trong một ngày thì các bản ngày trước bị xóa theo giới hạn 7 bản. (5) Bản sao vừa làm xong chưa được đọc lại từ đĩa; `brain doctor` đọc lại bản mới nhất, và `restore` đọc lại bản được chọn trước khi đổi gì. (6) Khôi phục khi brain đang mở (đường `/v2/operator/restore`, chưa lệnh `brain` nào dùng): bài học bị dừng sau lúc xem trước thì không có trong lời cảnh báo mà chủ đã ký. Khi có lệnh dùng đường này, gắn danh sách đó vào chữ ký. (7) Nếu `backups` bị thay bằng một liên kết đúng lúc brain đang dọn bản cũ, bản cũ ở nơi liên kết trỏ tới có thể bị xóa; brain kiểm ngay trước mỗi bước nhưng vẫn còn một khe rất ngắn. | Khi gặp trong dùng thật | [ghi chú](reviews/2027-01-02-backup-restore-note.md) |
+| [ ] | F221 | Vừa | Chưa có test kiểm lệnh `brain` trong runbook. Ngày 2027-01-02, 21 lệnh trong khối mã của `install.md` và hai lệnh trong câu chữ dùng `--config` trong khi lệnh chỉ nhận `--profile`, nên bị từ chối với `invalid_input`; đã sửa chữ. Cần một test đưa mọi lệnh trong `docs/runbooks` qua đúng bộ đọc tham số của `brain`. | Đợt 2 của kế hoạch sau SP7, cùng lần đổi niêm phong test | [ghi chú](reviews/2027-01-02-post-sp7-w00-note.md) |
+| [ ] | F222 | Vừa | Chưa nhập danh mục agency-agents (448 mục), dù là mục tiêu của dự án; mới có 8 skill được nhập. Bộ chọn hiện gợi ý cả khi không có skill phù hợp (F93), nên nhập hết dễ gây nhiễu. | Chủ dự án chọn: nhập, nhập một phần, hoặc bỏ khỏi mục tiêu | [báo cáo đóng SP5](reviews/2026-12-25-sp5-closure.md) |
+| [ ] | F223 | Thấp | Repo chưa có `README.md` ở gốc để dẫn đường cho người mới. | Trước khi giới thiệu repo cho người khác | [báo cáo ngày 2027-01-02](reviews/2027-01-02-project-status.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
@@ -348,7 +352,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | G3 | Thấp | Hiệu chỉnh gate có thể bỏ sót test nằm sau thư mục liên kết (P3) | Khi thêm thư mục liên kết | [G1 R3](reviews/2026-12-20-sp4-g1-codex-r3-review.md) |
 | [ ] | G4 | Thấp | Nhiều file `src` đã sát trần 600 dòng; lần sửa tới phải tách | Khi sửa các file đó | `wc -l` ngày 2026-12-21 |
 | [ ] | G5 | Vừa | Rà lại 69 dòng ghi nhận nhỏ ở phụ lục, đánh dấu dòng đã được sửa | Trước khi public | sổ làm việc SP1 |
-| [ ] | G6 | Thấp | Ô đánh dấu trong các kế hoạch SP1 đến SP4 phần lớn vẫn trống dù việc đã xong, nên không dùng để biết tiến độ. Chọn: cập nhật, hoặc ghi rõ là hồ sơ cũ | Khi đóng SP4 | thư mục `superpowers/plans` |
+| [x] | G6 | Thấp | Ô đánh dấu trong các kế hoạch SP1 đến SP4 phần lớn vẫn trống dù việc đã xong, nên không dùng để biết tiến độ. Chọn: cập nhật, hoặc ghi rõ là hồ sơ cũ | Xong 2027-01-02: [README của thư mục kế hoạch](superpowers/plans/README.md) ghi rõ kế hoạch SP1 đến SP7 là hồ sơ cũ | thư mục `superpowers/plans` |
 
 ## Phạm vi tìm kiếm
 
