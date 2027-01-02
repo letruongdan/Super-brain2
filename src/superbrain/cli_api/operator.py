@@ -56,6 +56,7 @@ OPERATOR_PATHS: frozenset[str] = frozenset(
         "/v2/operator/report/sessions",
         "/v2/operator/report/sessions/part",
         "/v2/operator/report/cost",
+        "/v2/operator/report/status",
         "/v2/operator/credential/revoke",
         "/v2/operator/policy/set",
         "/v2/operator/workspace/link",

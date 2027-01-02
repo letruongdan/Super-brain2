@@ -46,6 +46,7 @@ __all__ = [
     "PolicyApplyAuthority",
     "ProposalProjectionHandler",
     "StoreProposalAdapter",
+    "count_waiting_proposals",
     "kernel_proposal_extensions",
 ]
 
@@ -419,3 +420,16 @@ class PolicyApplyAuthority(ApplyAuthorityPort):
 
 
 _ = Path
+
+
+def count_waiting_proposals(store: Store, owner_id: str) -> int:
+    """How many changes of settings wait for the owner's signature."""
+    store._check()
+    try:
+        row = store._db.execute(
+            "SELECT COUNT(*) FROM p_proposals_proposals WHERE owner_id = ? AND status = ?",
+            (owner_id, ProposalStatus.PENDING.value),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise sqlite_error("cannot count proposals", exc) from exc
+    return int(row[0])
