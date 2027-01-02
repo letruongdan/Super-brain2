@@ -12,15 +12,18 @@ from typing import Any
 
 import pytest
 
-from superbrain.application._privacy_canary import KernelPrivacyScanner
+from superbrain.application._privacy_canary import _OVERLAP, _PIECE, KernelPrivacyScanner, _pieces
+from superbrain.application._privacy_rules import MAX_TEXT_BYTES
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import FilterPolicy
 from superbrain.ports.doctor import DoctorScanLimits, PrivacyRescanSummary
 from superbrain.storage._doctor_probes import run_privacy_rescan
+from superbrain.storage._doctor_rotation import collect_cas_digests
 from superbrain.storage._doctor_storage_probes import _sample_cas_blobs
 from superbrain.storage.layout import DataRoot
+from tests.integration.test_doctor_fix import _make_dir_link
 
 SECRET = b"password=hunter2-canary-value\n"
 
@@ -117,7 +120,8 @@ def test_a_log_that_cannot_be_looked_at_is_not_taken_for_a_link(
     root = DataRoot.at(tmp_path)
     root.logs_dir.mkdir(parents=True)
     (root.logs_dir / "brain.log.1").write_bytes(b"")
-    (root.logs_dir / "link.log").symlink_to(root.logs_dir / "brain.log.1")
+    (elsewhere := tmp_path / "elsewhere").mkdir()
+    _make_dir_link(root.logs_dir / "link.log", elsewhere)
     real = os.lstat
 
     def refuse(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
@@ -157,10 +161,99 @@ def test_a_secret_beside_a_hidden_one_is_still_found(words: str) -> None:
         assert KernelPrivacyScanner().scan_stored_bytes(stored)
 
 
-def test_a_value_that_sits_in_another_piece_than_its_name_is_found() -> None:
-    """Plain text is read in pieces of 32 KiB."""
-    head = ("plain words " * 4000)[: 32 * 1024 - len(" --password ")]
-    assert KernelPrivacyScanner().scan_stored_bytes(f"{head} --password hunter2-canary".encode())
+_TORN = [
+    "--password hunter2-canary", "Bearer q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3H", "ghp_CanaryHookToken9876543210abcdef",
+    "password=hunter2-canary", "AKIAIOSFODNN7CANARY9", "x-api-key: q7Zk2Vx9Lm4Rt8Wb", "q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3Hs5Jf0Gc",
+    "-----BEGIN RSA PRIVATE KEY-----",
+]
+
+
+@pytest.mark.parametrize("words", _TORN)
+@pytest.mark.parametrize("plain", ["plain words ", "ký tự "])
+def test_a_secret_is_found_wherever_a_long_text_is_cut(words: str, plain: str) -> None:
+    """Plain text is read in pieces, so every cut must leave the secret whole in one of them."""
+    scanner = KernelPrivacyScanner()
+    long = plain * (60_000 // len(plain))
+    assert scanner.scan_stored_bytes(long.encode()) == ()
+    for at in (_PIECE, _PIECE - _OVERLAP // 2, _PIECE - _OVERLAP, 2 * _PIECE - _OVERLAP):
+        for split in range(0, len(words) + 1, 3):
+            head = long[: at - split - 1]
+            assert scanner.scan_stored_bytes(f"{head} {words} {plain}".encode()), (at, split)
+
+
+def test_the_pieces_hold_all_of_the_text_and_fit_the_filter() -> None:
+    numbers = [str(number) for number in range(20_000)]
+    signs = "".join(chr(0x10000 + number) for number in range(40_000))
+    runs = f"{','.join(numbers)} {','.join(numbers[::-1])}"
+    for text in ("", "one", ",".join(numbers), " ".join(numbers), runs, signs):
+        pieces, at = list(_pieces(text)), 0
+        for piece in pieces:
+            assert len(piece.encode()) <= MAX_TEXT_BYTES
+            start = text.index(piece, max(0, at - _OVERLAP), at + len(piece))
+            assert start <= at
+            at = start + len(piece)
+        assert at == len(text)
+
+
+def test_a_long_stored_event_is_read_whole_and_as_the_filter_saw_it(tmp_path: Path) -> None:
+    """Cut in the middle it is no JSON any more: its names and marks then looked like one random run."""
+    lines = [{"file": f"src/a{n}.py", "line": n, "kind": "x" * (n % 7)} for n in range(1000)]
+    clean = canonical_json({"rows": lines, "more": [lines[:900]]})
+    assert len(clean) > MAX_TEXT_BYTES
+    for data, suspected in (
+        (clean, False), (canonical_json({"rows": [*lines, "password=hunter2-canary"], "more": [lines[:900]]}), True)
+    ):
+        (path := tmp_path / "blob").write_bytes(data)
+        summary = _scan(tmp_path, [(digest_bytes(data), path, len(data))])
+        assert bool(summary.findings) is suspected and not summary.truncated
+
+
+def test_a_large_file_is_read_though_the_scan_starts_at_a_small_one(tmp_path: Path) -> None:
+    items = _blobs(tmp_path, 8)
+    data = canonical_json({"rows": ["plain words " * 5000] * 10, "last": "password=hunter2-canary"})
+    (path := tmp_path / "large").write_bytes(data)
+    items.append((digest_bytes(data), path, len(data)))
+    assert all(_scan(tmp_path, items, max_privacy_rescan_bytes=len(data)).findings for _ in range(30))
+
+
+def test_a_value_behind_a_second_use_of_its_name_is_found() -> None:
+    assert KernelPrivacyScanner().scan_stored_bytes(b'{"note": "password=hunter2-canary", "note": "fine"}')
+
+
+def test_the_id_of_an_mcp_server_is_not_suspected_and_what_stands_beside_it_is() -> None:
+    scanner = KernelPrivacyScanner()
+    tool = "mcp__872592da-67d0-4b93-9ac2-f1eb4ab73420__search_files"
+    for text, suspected in (
+        (tool, False), (f"{tool}({tool})", False), (f"mcp__872592da-67d0-4b93-9ac2-f1eb4ab73420__{_TORN[6]}", True),
+        (f"{tool} {_TORN[6]}", True),
+    ):
+        assert bool(scanner.scan_stored_bytes(canonical_json({"allow": [text]}))) is suspected, text
+        assert bool(scanner.scan_stored_bytes(text.encode())) is suspected, text
+
+
+@pytest.mark.parametrize("closed", ["cas", "ab", "b" * 64])
+def test_a_stored_file_that_cannot_be_looked_at_is_counted_and_is_no_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed: str
+) -> None:
+    cas = tmp_path / "cas"
+    (cas / "ab").mkdir(parents=True)
+    for name in ("a", "b"):
+        (cas / "ab" / (name * 64)).write_bytes(b"")
+    (elsewhere := tmp_path / "elsewhere").mkdir()
+    _make_dir_link(cas / "cd", elsewhere)
+    _make_dir_link(cas / "ab" / ("c" * 64), elsewhere)
+    unread: list[str] = []
+    assert len(collect_cas_digests(cas, unread)) == 2 and unread == [], "a link is left out"
+    real = os.lstat
+
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(path).name == closed:
+            raise PermissionError(13, "denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", refuse)
+    assert len(collect_cas_digests(cas, unread)) == (1 if closed[0] == "b" else 0)
+    assert len(unread) == 1 and unread[0].startswith(closed)
 
 
 def test_an_event_id_that_brain_made_is_not_suspected() -> None:

@@ -100,3 +100,24 @@ Windows: 1.492 đạt. Trên bản sao kho thật doctor vẫn báo nhầm "lộ
 **Phá mã:** 8 lần, bị bắt 7 lần ngay; lần còn lại (tên và giá trị nằm ở hai đoạn 32 KB) nay có test.
 
 Lens: 4, 6, 7, 10, 11 fixed here; 1, 2, 3, 5, 8, 9 holds: không thêm kho, trạng thái, quyền hay cách gửi dữ liệu.
+
+## Vòng 2: kiểm lại trên máy và Codex review (`ea710d51`)
+
+Windows: 256 đạt, 2 hỏng vì test tạo symlink mà tài khoản thường không được phép. Bản sao kho thật: còn 12 trong 7.131 file bị nghi (trước là 58), doctor báo nhầm ở 2 trong 4 lần. Codex: NOT OK, bốn mục P2 và một mục P3.
+
+| # | Khu vực / lens | Bất biến | Sửa |
+|---|---|---|---|
+| 1 | `doctor privacy rescan` / 4: vòng 2 (tổng 2) | Bí mật bị tìm thấy dù văn bản bị chia ở đâu | Chữ thường dài được đọc theo đoạn chồng lên nhau 4.096 ký tự và cắt ở khoảng trắng khi có thể. JSON có tên trùng được đọc như chữ thường, để không giá trị nào bị bỏ |
+| 2 | `doctor privacy rescan` / 4, cùng vòng | Dữ liệu được xét đúng dạng mà bộ lọc đã xét lúc nhận vào | File được đọc trọn tới 1 MiB, bằng trần của bộ lọc, nên sự kiện dài không còn bị cắt thành chữ dính liền. Mã của máy chủ MCP trong tên công cụ (`mcp__<uuid>__`) được bỏ qua ở riêng luật chuỗi ngẫu nhiên; phần đứng sau vẫn bị xét |
+| 3 | `doctor layer 2` / 4: vòng 2 (tổng 2) | Công cụ không còn kết nối thì không gây cảnh báo ở bất kỳ mục nào | Phép dò SP2 chỉ xét công cụ đang kết nối, như `harness.layer2` và `get_health` |
+| 4 | `doctor skill status` / 7: vòng 2 (tổng 2) | Không đọc được khác với hỏng, ở mọi mục kiểm cùng file đó | `storage.cas_sample` có WARN `files_not_readable`; lỗi đọc file không còn vào lỗi toàn vẹn |
+| 5 | `doctor privacy rescan` / 7, cùng vòng | Không xem được khác với liên kết, và không được coi là sạch | Danh sách file của kho và phép dò liên kết phân biệt ba trường hợp: liên kết, đã mất, không xem được. File không xem được được đếm ở cả `storage.cas_sample` và `privacy.rescan` |
+| 6 | `command exit code` / 7: vòng 2 (tổng 2) | Chỉ nhận đúng dạng mà công cụ gửi | Kích thước không âm, đường dẫn không rỗng |
+
+**Cách đã loại.** Mục 2: tách chuỗi dài theo dấu câu JSON (phải đoán lại cấu trúc đã mất); bỏ qua mọi UUID (che mất mã thật nằm cạnh).
+
+**Các chỗ cùng loại đã soát.** Mục 1: cả hai nơi quét theo đoạn dùng chung một hàm cắt; bí mật đặt ở mọi chỗ quanh bốn mép cắt, tám loại. Nhật ký vẫn đọc tối đa 64 KiB chữ lạ mỗi file và báo `scan_cap_reached` khi dài hơn. Mục 2: file lớn nay được đọc cả khi lượt quét không bắt đầu ở nó, nên một lượt có thể đọc tới gần 2 MiB. Mục 3: bốn nơi hỏi về layer 2 đều chỉ xét công cụ đang kết nối. Mục 4: file bị dọn giữa lúc quét không còn bị gọi là hỏng; bài học vẫn báo lỗi đọc vào lỗi toàn vẹn như runbook và test cũ quy định (F231). Mục 5: `writer.lock` và `endpoint.json` vẫn coi không xem được là không an toàn, đúng ý: hai file đó phải đọc được.
+
+**Kiểm.** Linux: 8.215 đạt, một test hỏng sẵn vì container chạy bằng root. Phá mã 10 lần, bị bắt cả 10. Lọc rồi quét 1.242 mẫu từ file của repo: 2 mẫu bị nghi, cùng một file. Test mới đi qua cả doctor trực tiếp và doctor trong brain đang chạy.
+
+Lens: 4, 7, 8, 11 fixed here (8: trần đọc mới và số chữ chồng nhau); 1, 2, 3, 5, 6, 9, 10 holds: không thêm kho, trạng thái, quyền hay cách gửi dữ liệu, và runbook đã đổi theo.

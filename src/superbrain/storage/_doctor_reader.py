@@ -487,6 +487,7 @@ def read_doctor_snapshot(
             run_privacy_rescan(
                 root, cas_items, scan_limits, privacy_scanner,
                 own_report_digests(store_conn if store_ok and store_readable else None, errors), hook_logs_dir,
+                storage_stats.cas_unlisted,
             )
             if data_ok
             else PrivacyRescanSummary(error="data_root missing or unsafe")

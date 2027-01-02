@@ -5,10 +5,13 @@ Requirement source: docs/superpowers/specs/2026-10-30-super-brain2-system-design
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.application.doctor import inspect_doctor_snapshot
 from superbrain.ports.doctor import DoctorScanLimits
 from superbrain.ports.policy import IntentKind
@@ -106,7 +109,31 @@ def test_a_skill_that_cannot_be_read_is_not_called_fine_and_is_no_fault_of_the_d
         status, reason, detail, remediation = _doctor(desk)
         assert (status, reason) == ("WARN", "skills_not_readable") and skill_id in detail and remediation is not None
         snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data)
-        assert not [one for one in snapshot.integrity_errors if "skill" in one]
+        report = {one.name: (one.status, one.reason) for one in inspect_doctor_snapshot(snapshot).checks}
+        assert snapshot.integrity_errors == ()
+        assert report["storage.sqlite_integrity"] == ("PASS", "ok")
+        assert report["storage.cas_sample"] == ("WARN", "files_not_readable")
+
+
+def test_a_stored_file_that_cannot_be_looked_at_is_neither_a_link_nor_clean(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.draft(desk.task("one"), promote=False)
+        [closed, *_] = sorted(one for one in desk.rt.store.root.cas_dir.glob("*/*"))
+        real = os.lstat
+
+        def refuse(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            if Path(path).name == closed.name:
+                raise PermissionError(13, "denied")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", refuse)
+        snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data, privacy_scanner=KernelPrivacyScanner())
+        report = {one.name: one for one in inspect_doctor_snapshot(snapshot).checks}
+        assert not [one for one in (*snapshot.integrity_errors, *snapshot.permission_problems) if "symlink" in one]
+        for name in ("storage.cas_sample", "privacy.rescan"):
+            assert (report[name].status, report[name].reason) == ("WARN", "files_not_readable"), name
 
 
 def test_a_list_that_cannot_be_read_is_not_called_fine(trusted_tmp: Path) -> None:

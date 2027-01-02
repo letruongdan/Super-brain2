@@ -14,7 +14,8 @@ from superbrain.ports.proposals import ConfigMergerPort
 MAX_CAS_SAMPLE_BLOBS = 64
 MAX_CAS_SAMPLE_BYTES = 16 * 1024 * 1024
 MAX_PRIVACY_RESCAN_ITEMS = 128
-MAX_PRIVACY_RESCAN_ITEM_BYTES = 64 * 1024
+MAX_PRIVACY_RESCAN_ITEM_BYTES = 1024 * 1024  # the most the privacy filter takes: a stored event is read whole
+MAX_LOG_TEXT_BYTES = 64 * 1024
 MAX_PRIVACY_RESCAN_TOTAL_BYTES = 1024 * 1024
 MAX_LOG_INSPECT_FILES = 512  # the daemon keeps 21, and the hooks 28 days of one small file a checkout and tool
 MAX_LOG_BYTES = 1024 * 1024
@@ -96,6 +97,7 @@ class DoctorScanLimits:
     max_privacy_item_bytes: int = MAX_PRIVACY_RESCAN_ITEM_BYTES
     max_log_files: int = MAX_LOG_INSPECT_FILES
     max_log_bytes: int = MAX_LOG_BYTES
+    max_log_text_bytes: int = MAX_LOG_TEXT_BYTES
     max_log_scan_bytes: int = MAX_LOG_SCAN_BYTES
     wal_warn_bytes: int = WAL_WARN_BYTES
     disk_warn_free_bytes: int = DISK_WARN_FREE_BYTES
@@ -381,6 +383,10 @@ class DoctorStorageStats:
     cas_total_blobs: int = 0
     cas_truncated: bool = False
     cas_mismatches: tuple[str, ...] = ()
+    cas_unread: tuple[str, ...] = ()
+    """What could not be looked at or read, and why: no damage, and not checked either."""
+    cas_unlisted: int = 0
+    """How many of ``cas_unread`` were not even listed, so no other scan saw them."""
     orphan_blobs_count: int = 0
     orphan_blobs_sample: tuple[str, ...] = ()
     orphan_truncated: bool = False

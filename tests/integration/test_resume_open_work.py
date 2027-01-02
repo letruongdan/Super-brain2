@@ -573,6 +573,13 @@ def test_all_that_is_listed_stays_within_the_budget(trusted_tmp: Path, start: st
             assert prepared["next_step"] == AFTER_RESUME
 
 
+def test_the_sentence_gives_the_two_conditions_and_the_call() -> None:
+    """Without them, an agent that did one step would close the work of the whole task, or of another session."""
+    for words in ("If all of the work is done", "no other session took the task over", "submit_episode",
+                  "task_state is done", "Otherwise leave it open"):
+        assert words in SUCCESS_BUT_OPEN
+
+
 _ONLY_THE_WRITER_IS_TOLD = [
     ("success", "open", "session-one", True),
     ("success", "done", "session-one", False),

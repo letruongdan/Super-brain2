@@ -353,7 +353,6 @@ def probe_sp2_layer2_readonly(
     db: sqlite3.Connection | None = None
     probes: list[Sp2Layer2HarnessProbe] = []
     active_non_cli: set[str] = set()
-    seen: set[str] = set()
     try:
         db = open_readonly(policy_db, scratch_dir=scratch)
         if _table_exists(db, "principal") and _table_exists(db, "credential"):
@@ -364,14 +363,11 @@ def probe_sp2_layer2_readonly(
                 (CLI_HARNESS_ID,),
             ).fetchall():
                 active_non_cli.add(str(hid))
-                seen.add(str(hid))
         candidate_checkouts = _candidate_checkouts(db, checkout_root)
         configured_map = policy_layer2.configured_layer2_checkouts(db)
         if _table_exists(db, "harness_layer2_state"):
             stale_seq = policy_layer2.layer2_stale_through_seq(db)
-            for (hid,) in db.execute("SELECT DISTINCT harness_id FROM harness_layer2_state").fetchall():
-                seen.add(str(hid))
-            for hid in sorted(seen):
+            for hid in sorted(active_non_cli):  # a tool that is gone has nothing to lose
                 row = db.execute(
                     "SELECT seq, host_version, config_digest, state FROM harness_layer2_state "
                     "WHERE harness_id = ? ORDER BY seq DESC LIMIT 1",

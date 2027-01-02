@@ -96,14 +96,10 @@ def check_permissions_strict(
                 continue
             for entry in entries:
                 epath = Path(entry.path)
-                if entry.is_symlink() or is_link_entry(epath):
-                    rel = epath.relative_to(root.root).as_posix()
-                    msg = f"forbidden symlink/reparse point at {rel}"
-                    perm_problems.append(msg)
-                    errors.append(msg)
-                    continue
                 try:
-                    est = entry.stat(follow_symlinks=False)
+                    est = os.lstat(epath)
+                    if not stat_reparse_or_link(est) and not entry.is_symlink():
+                        est = entry.stat(follow_symlinks=False)
                 except OSError as exc:
                     state = classify_below_root_failure(epath, root.root, exc)
                     if state == "vanished":
@@ -316,10 +312,12 @@ def run_privacy_rescan(
     scanner: PrivacyScannerPort | None,
     own_reports: frozenset[str] = frozenset(),
     hook_logs_dir: Path | None = None,
+    unlisted: int = 0,
 ) -> PrivacyRescanSummary:
     """Bounded read-only privacy rescan of stored blobs and logs, returning rule IDs & digests only.
 
-    The store and the logs each have their own limits, so a large store never keeps the logs from being read.
+    ``unlisted``: stored files that could not even be looked at. The store and the
+    logs each have their own limits, so a large store never keeps the logs from being read.
     """
     if scanner is None:
         return PrivacyRescanSummary(error="probe_unavailable: privacy scanner not wired")
@@ -330,12 +328,12 @@ def run_privacy_rescan(
             if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
                 findings.append(PrivacyScanFinding(kind, holder_id, digest, rule_id))
 
-    scanned = scanned_bytes = unread = 0
+    scanned = scanned_bytes = 0
+    unread = unlisted
     truncated = False
     for dig, bpath, bsize in from_a_new_place(cas_items):
-        if scanned >= limits.max_privacy_rescan_items or (
-            scanned_bytes + min(bsize, limits.max_privacy_item_bytes) > limits.max_privacy_rescan_bytes and scanned > 0
-        ):
+        # a large file is read whole, so that it too is read now and then and not only when a scan starts at it
+        if scanned >= limits.max_privacy_rescan_items or scanned_bytes >= limits.max_privacy_rescan_bytes:
             truncated = True
             break
         try:
@@ -362,8 +360,8 @@ def run_privacy_rescan(
             unread_logs += 1
             continue
         text = unproven_log_text(chunk)
-        logs_truncated = logs_truncated or size > len(chunk) or len(text) > limits.max_privacy_item_bytes
-        note("log", name, digest_bytes(chunk), scanner.scan_stored_bytes(text[: limits.max_privacy_item_bytes]))
+        logs_truncated = logs_truncated or size > len(chunk) or len(text) > limits.max_log_text_bytes
+        note("log", name, digest_bytes(chunk), scanner.scan_stored_bytes(text[: limits.max_log_text_bytes]))
         scanned += 1
         scanned_bytes += len(chunk)
 

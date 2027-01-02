@@ -70,6 +70,15 @@ def check_storage_core(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             detail="; ".join(st.cas_mismatches),
             remediation="Restore damaged CAS blobs from verified backup.",
         )
+    elif st.cas_unread:
+        b.add(
+            "storage",
+            "storage.cas_sample",
+            "WARN",
+            reason="files_not_readable",
+            detail=f"{len(st.cas_unread)} not readable: {'; '.join(st.cas_unread[:4])}",
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
+        )
     elif st.cas_truncated:
         b.add(
             "storage",

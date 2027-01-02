@@ -130,6 +130,8 @@ def test_no_fix_is_reported_for(name: str) -> None:
         {**GREEN, "exitMeaning": "no_match", "returnCodeInterpretation": "No matches found"},
         {**GREEN, "persistedOutputPath": None, "persistedOutputSize": 9}, {**GREEN, "persistedOutputSize": 9},
         {**GREEN, "persistedOutputPath": "out.txt"},
+        {**GREEN, "persistedOutputPath": "out.txt", "persistedOutputSize": -1},
+        {**GREEN, "persistedOutputPath": "", "persistedOutputSize": 9},
         {**GREEN, "persistedOutputPath": "out.txt", "persistedOutputSize": True}, {**GREEN, "noOutputExpected": "no"},
         {"error": "Exit code 0", "is_interrupt": False}, {"error": "timed out", "is_interrupt": False}, {},
     ],

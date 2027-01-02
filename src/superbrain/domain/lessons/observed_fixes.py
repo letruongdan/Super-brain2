@@ -60,6 +60,11 @@ def _text(source: JsonValue | Mapping[str, JsonValue], name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _names_a_file(response: Mapping[str, JsonValue]) -> bool:
+    size = response.get("persistedOutputSize")
+    return bool(_text(response, "persistedOutputPath")) and isinstance(size, int) and size >= 0
+
+
 def exit_code(payload: Mapping[str, JsonValue]) -> int | None:
     """How a shell command ended; ``None`` when the host did not state one outcome."""
     error, response = _text(payload, "error"), payload.get("tool_response")
@@ -69,8 +74,8 @@ def exit_code(payload: Mapping[str, JsonValue]) -> int | None:
     if (
         "error" not in payload and isinstance(response, Mapping) and response.get("interrupted") is False
         and set(_PASSED) - _OPTIONAL <= set(response) <= set(_KNOWN)
-        and len(set(_LONG_OUTPUT) & set(response)) != 1
         and all(type(value) is _KNOWN[key] for key, value in response.items())
+        and (_LONG_OUTPUT.keys().isdisjoint(response) or _names_a_file(response))
     ):
         return 0
     return None

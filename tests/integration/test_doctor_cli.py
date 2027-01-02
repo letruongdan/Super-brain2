@@ -377,6 +377,7 @@ def _running_serve(
     os_: OsAdapters,
     clock: FakeClock,
     mono: Any,
+    config_path: Path | None = None,
 ) -> Iterator[tuple[Ready, OwnerLoop]]:
     ready_ev = threading.Event()
     stop_ev = threading.Event()
@@ -398,6 +399,7 @@ def _running_serve(
                 stop_event=stop_ev,
                 shutdown_grace_s=2.0,
                 on_ready=_on_ready,
+                config_path=config_path,
             )
         )
 
