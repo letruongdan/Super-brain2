@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 12 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 8 | 0 |
 | F. Sản phẩm và quyết định còn mở | 178 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 5 | 0 |
-| **Tổng** | **211** | **24** |
+| **Tổng** | **212** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng. Bảng đếm từ các dòng `[ ]` và `[~]` bên dưới.
 
@@ -74,6 +74,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [x] | C12 | Thấp | `test_p2_6_restore_fences_and_drops_pending_retry_without_executing_stale_work` hỏng một lần trên macOS 3.14 (`_pending_settle` là None), chạy lại thì đạt | Đọc mã: test chờ bộ đếm lỗi giả, nhưng bộ đếm tăng trước khi `_complete_and_publish` ghi `_pending_settle`, nên máy chậm đọc sớm. Sửa test: chờ chính `_pending_settle`. Đã sửa 2027-01-01, chỉ đổi test: ép race thì bản cũ hỏng, bản mới đạt | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51709538897/job/159850158464) |
 | [ ] | C13 | Thấp | `test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end` nhạy với tải máy: máy bận thì hook hết hạn (lúc đó là 2 giây, nay là 6) và ghi gap `hook_timeout` thay cho sự kiện. Trên máy Windows của chủ: chạy riêng 8/8 đạt, chạy 8 bản cùng lúc thì 7 bản hỏng. Chưa so với `main` ở cùng mức tải. | Khi gặp trên CI | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
 | [ ] | C14 | Thấp | `test_a_tool_opens_the_brain_again_after_it_died...` (`test_brain_autostart.py`) hỏng một lần trên Windows 3.11 (run 53251553307): hai mã tiến trình bằng nhau. Đọc mã: `_pid_of_brain` lấy dòng `daemon ready` cuối cùng, mà dòng của brain thứ hai được ghi chậm hơn câu trả lời của nó một chút. Lỗi của test, chưa dựng lại. | Lần đổi niêm phong test kế tiếp: chờ tới khi thấy mã khác mã đầu | lượt CI của `f3250d7a` |
+| [ ] | C15 | Thấp | Cổng test trên Windows báo `Win32 job process list exceeds the drain limit` dù mọi test đều đạt (run 53268463167, Windows 3.14, phần 1/11, một lần). Đọc mã: khi Windows báo số tiến trình của job lớn hơn số mã trả về, `process_ids` trong `scripts/gate.py` tăng gấp đôi bộ đệm rồi hỏi lại ngay, nên tám lần hỏi liền nhau là hết trần 16.384 mà chưa dùng tới 1 giây chờ. Lỗi của script, chưa dựng lại. | Lần đổi niêm phong test kế tiếp (`scripts/gate.py` nằm trong niêm phong): chỉ tăng bộ đệm khi thật sự thiếu chỗ, còn lại thì nghỉ ngắn rồi hỏi lại tới hạn | lượt CI của PR 62 |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 
