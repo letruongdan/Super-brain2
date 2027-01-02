@@ -7,11 +7,13 @@
 | Tiến trình | Nơi ghi |
 |---|---|
 | Daemon | `<data root>/logs/brain.log`, bản cũ là `brain.log.1`, `brain.log.2`… Lỗi và cảnh báo có thêm một bản trên stderr |
-| Hook | `<data root>/capture-logs/<harness>-<tag>.log`, mỗi dòng có `phase`, `error.code`, `time` và `failure` (nếu có) |
+| Hook | `capture-logs/<harness>-<tag>.<ngày UTC>.log` trong thư mục chứa operator profile, mỗi ngày một file, tối đa 1 MiB; mỗi dòng có `phase`, `error.code`, `time` và `failure` (nếu có) |
 | Shim MCP | stderr, do công cụ lập trình (Claude Code, Codex) giữ |
 | Lệnh `brain …` | stderr: dòng đầu là mã lỗi, dòng `detail:` chỉ hiện khi chạy trong terminal |
 
 Daemon tự xoay file ở 4 MiB hoặc khi dòng đầu đã được 5 ngày, và xoá bản cũ sau 25 ngày nữa hoặc khi quá 20 bản. Vì vậy không dòng nào nằm lại quá 30 ngày khi daemon đang chạy. Việc này được xét lúc khởi động, khi ghi, và mỗi giờ lúc rảnh.
+
+Log của hook được daemon xoá khi file đã 28 ngày không ghi thêm, lúc khởi động và mỗi ngày một lần. `brain doctor` và `get_health(deep=true)` báo `sp2.capture_hook_errors` khi hook có lỗi trong 24 giờ qua. Dòng `phase=hook_adapter` không phải lỗi: công cụ gửi một loại thông báo mà brain không thu.
 
 Trong lúc daemon chạy, bản trên stderr không có câu báo lỗi. Nếu chính tiến trình chết vì một lỗi không ai bắt, Python tự in câu báo lỗi ra stderr; file log thì không có.
 

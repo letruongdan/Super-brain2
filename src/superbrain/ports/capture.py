@@ -37,10 +37,6 @@ HOOK_HARD_CAP_NS = 6_000_000_000
 """Hard wall/monotonic cap for a single hook execution (6 s; 24 hooks at once took up to 4.8 s on Windows)."""
 MAX_CAPTURE_BATCH_EVENTS = 1024
 """Maximum entries allowed in a single capture ingest batch."""
-CAPTURE_LOG_DIR = "capture-logs"
-"""Beside the profiles: where the hooks of connected checkouts write down their failures."""
-MAX_HOOK_LOG_BYTES = 1024 * 1024
-"""Once a day's hook log is this large, further failures of that day add nothing and are not written."""
 OUTBOX_RECORD_EVENT = "event"
 OUTBOX_RECORD_GAP = "capture_gap"
 
@@ -589,15 +585,7 @@ class CaptureHealthSnapshot:
             "producer_gaps": self.producer_gaps, "has_gaps": self.has_gaps}
 
 
-def daily_hook_log(configured: Path, now: datetime) -> Path:
-    """The file for ``now``'s day. Only the brain's own folder is split by day: elsewhere the caller chose the name."""
-    if configured.parent.name != CAPTURE_LOG_DIR:
-        return configured
-    return configured.with_name(f"{configured.stem}.{now.astimezone(UTC):%Y-%m-%d}{configured.suffix}")
-
-
 __all__ = [
-    "CAPTURE_LOG_DIR", "MAX_HOOK_LOG_BYTES", "daily_hook_log",
     "CAPTURE_GAP_REASONS", "CAPTURE_WIRE_OVERHEAD_RESERVE_BYTES", "DEFAULT_OUTBOX_MAX_BYTES",
     "EVENT_SOURCES", "EVENT_SOURCE_VERIFICATIONS", "FORBIDDEN_CLIENT_CAPTURE_KEYS", "HOOK_HARD_CAP_NS",
     "HOOK_TARGET_BUDGET_NS", "MAX_CAPTURE_BATCH_EVENTS", "MAX_CAPTURE_ENTRY_BYTES", "MAX_CAPTURE_SEQUENCE",

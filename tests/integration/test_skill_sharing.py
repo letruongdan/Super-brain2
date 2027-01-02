@@ -333,6 +333,20 @@ def test_what_the_task_behind_a_skill_read_counts_as_its_origin(trusted_tmp: Pat
         _commit_is_refused(desk, fork, "lineage_restricted", shared=first)
 
 
+def test_a_skill_written_after_reading_something_now_in_quarantine_stays(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        skill_id, read = desk.draft(desk.task("one"), promote=False), "sha256:" + "7" * 64
+        with desk.rt.store.transaction() as txn:
+            txn.db.execute(
+                "INSERT INTO p_task_lineage_sources (task_id, owner_id, repo_id, source_kind, source_id, "
+                "source_revision, source_digest, source_revision_epoch, sequence) "
+                "SELECT task_id, owner_id, repo_id, 'event', 'event-read', 1, ?, -1, 99 FROM episodes", (read,))
+        assert _reasons(desk, skill_id) == []
+        desk.quarantine(read)
+        assert _reasons(desk, skill_id) == ["quarantined_or_made_from_something_withdrawn"]
+        _commit_is_refused(desk, skill_id, "lineage_restricted")
+
+
 def test_a_title_cannot_print_a_heading(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

@@ -1,6 +1,6 @@
 """The failure logs of the capture hooks: what they say about the last day, and removing the old ones (spec 5.6, 7.1).
 
-A hook writes one file a day for each connected checkout (``ports.capture.daily_hook_log``), so a file that is some
+A hook writes one file a day for each connected checkout (``ports.hook_logs.daily_hook_log``), so a file that is some
 days old is never written again and can be deleted whole: nothing has to be moved aside while a hook writes.
 """
 
@@ -18,7 +18,7 @@ from superbrain.core.errors import BrainError, ErrorCode, describe_exception
 from superbrain.core.hook_session import HOOK_HARNESSES
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.capture import CAPTURE_LOG_DIR, MAX_HOOK_LOG_BYTES
+from superbrain.ports.hook_logs import CAPTURE_LOG_DIR, MAX_HOOK_LOG_BYTES
 from superbrain.storage._outbox_io import entry_is_link, reject_links_upward
 
 __all__ = ["HOOK_LOG_KEEP", "HookErrorStatus", "delete_old_hook_logs", "probe_hook_errors_readonly"]
@@ -26,8 +26,9 @@ __all__ = ["HOOK_LOG_KEEP", "HookErrorStatus", "delete_old_hook_logs", "probe_ho
 HOOK_LOG_KEEP = timedelta(days=28)
 """Counted from a file's last line; with the day it covers and the daily clean-up no line stays longer than 30 days."""
 _WINDOW = timedelta(hours=24)
-_NAME_RE = re.compile(  # the undated name is the one file that hooks wrote before 2027-01
-    rf"(?:{'|'.join(re.escape(name) for name in sorted(HOOK_HARNESSES))})-[0-9a-f]{{12}}(?:\.\d{{4}}-\d{{2}}-\d{{2}})?\.log")
+_HARNESS = "|".join(re.escape(name) for name in sorted(HOOK_HARNESSES))
+# the undated name is the one file that hooks wrote before 2027-01
+_NAME_RE = re.compile(rf"(?:{_HARNESS})-[0-9a-f]{{12}}(?:\.\d{{4}}-\d{{2}}-\d{{2}})?\.log")
 # ``hook_adapter`` says that the host sent something the brain does not collect: that is not a failure.
 _LINE_RE = re.compile(rb"^phase=(?!hook_adapter )[a-z_]{1,32} error\.code=([a-z_]{1,64}) time=(\S{1,32})", re.M)
 

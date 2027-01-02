@@ -45,7 +45,8 @@ def _write_static_log(
     try:
         from superbrain.adapters.os.physical_fs import atomic_append_no_follow
         from superbrain.core.incidents import failure_summary
-        from superbrain.ports.capture import MAX_HOOK_LOG_BYTES, daily_hook_log, default_outbox_dir_renamer
+        from superbrain.ports.capture import default_outbox_dir_renamer
+        from superbrain.ports.hook_logs import MAX_HOOK_LOG_BYTES, daily_hook_log
         from superbrain.storage._outbox_io import (
             FOREIGN_STAGE_MARKER,
             ensure_dir_tree_atomic,

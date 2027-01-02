@@ -13,7 +13,7 @@ from superbrain.composition._doctor_sp2_merge import capture_problems
 from superbrain.composition._hook_logs import HookErrorStatus, delete_old_hook_logs, probe_hook_errors_readonly
 from superbrain.composition.doctor_probes_sp2_store import Sp2OutboxStatus
 from superbrain.composition.hook_entry import run_hook
-from superbrain.ports.capture import CAPTURE_LOG_DIR, MAX_HOOK_LOG_BYTES, daily_hook_log
+from superbrain.ports.hook_logs import CAPTURE_LOG_DIR, MAX_HOOK_LOG_BYTES, daily_hook_log
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
 TAG = "0123456789ab"

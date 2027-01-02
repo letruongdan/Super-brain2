@@ -75,13 +75,14 @@ def brain(trusted_tmp: Path) -> Iterator[Connected]:
         control_entry.stop_brain(one.config, one.os)
 
 
-def _pid_of_brain(brain: Connected) -> int:
+def _pid_of_brain(brain: Connected, *, after: int = 0) -> int:
+    """``after``: the brain before this one, whose line stays the last until the new one has written its own."""
     log = read_daemon_config(brain.cfg / "daemon.json", brain.os).data_root / "logs" / "brain.log"
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:  # the log is written off the serving threads
         ready = [json.loads(line) for line in log.read_text("utf-8").splitlines()] if log.exists() else []
         ready = [line["pid"] for line in ready if line["message"].startswith("daemon ready")]
-        if ready:
+        if ready and ready[-1] != after:
             return int(ready[-1])
         time.sleep(0.05)
     raise AssertionError("no brain in the log")
@@ -102,7 +103,7 @@ def test_a_tool_opens_the_brain_again_after_it_died_and_stop_holds_it_closed(bra
         time.sleep(0.05)
     assert not brain.open()
     assert brain.health()["ok"] is True
-    assert _pid_of_brain(brain) != first
+    assert _pid_of_brain(brain, after=first) != first
 
     assert control_entry.stop_brain(brain.config, brain.os) is True
     assert not brain.open() and is_held(brain.data)

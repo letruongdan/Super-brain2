@@ -22,8 +22,8 @@ _QUEUE_WAIT_S = 600  # an open harness delivers every few seconds, so events thi
 
 def capture_problems(queues: Sp2OutboxStatus, hooks: HookErrorStatus, now: datetime | None) -> dict[str, str]:
     """The checks beside the store that fail now, each with its reason."""
-    found = {QUEUE_CHECK: queue_problem(queues, now)}
-    found[HOOK_CHECK] = "capture_hook_log_unreadable" if hooks.errors else "capture_hook_failed" if hooks.codes else None
+    logged = "capture_hook_log_unreadable" if hooks.errors else "capture_hook_failed" if hooks.codes else None
+    found = {QUEUE_CHECK: queue_problem(queues, now), HOOK_CHECK: logged}
     return {check: reason for check, reason in found.items() if reason is not None}
 
 
