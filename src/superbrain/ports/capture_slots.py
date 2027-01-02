@@ -7,7 +7,7 @@ import re
 from superbrain.core.canonical import digest_bytes
 
 __all__ = ["HOOK_FACT_KEYS", "HOOK_TIME_KEY", "MODEL_REQUEST_KIND", "READABLE_TOOLS", "SWITCHED_OFF", "fallback_gap_id",
-           "is_legacy_fallback_gap", "switched_off_gap_id"]
+           "is_hook_fallback", "is_legacy_fallback_gap", "switched_off_gap_id"]
 
 HOOK_FACT_KEYS: frozenset[str] = frozenset({"call_ref", "cwd_ref", "edit_inside"})
 """What the hook of a readable tool adds to ``source_metadata`` about a shell command or a file edit."""
@@ -43,3 +43,8 @@ _LEGACY_FALLBACK_REASONS = frozenset({"hook_timeout", "outbox_full"})
 def is_legacy_fallback_gap(gap_id: str, reason: str) -> bool:
     """True when a stored producer gap has the shape an earlier binary's hook fallback committed."""
     return reason in _LEGACY_FALLBACK_REASONS and _LEGACY_FALLBACK_ID.fullmatch(gap_id) is not None
+
+
+def is_hook_fallback(gap_id: str, reason: str, producer_stream: str, sequence: int) -> bool:
+    """The gap stands for the event of this very place, which the hook could not be sure to have written."""
+    return gap_id == fallback_gap_id(producer_stream, sequence) or is_legacy_fallback_gap(gap_id, reason)

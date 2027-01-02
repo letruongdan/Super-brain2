@@ -29,7 +29,7 @@ from superbrain.ports.capture import (
     StagedCaptureEvent,
     require_iso_utc_timestamp,
 )
-from superbrain.ports.capture_slots import HOOK_TIME_KEY, SWITCHED_OFF, switched_off_gap_id
+from superbrain.ports.capture_slots import HOOK_TIME_KEY, SWITCHED_OFF, is_hook_fallback, switched_off_gap_id
 from superbrain.ports.clock import Clock
 
 __all__ = [
@@ -63,12 +63,37 @@ def parse_capture_batch_ack(result: Mapping[str, JsonValue]) -> CaptureBatchAck:
     raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
 
 
+def _of_hook(gap: ProducerCaptureGap) -> bool:
+    return is_hook_fallback(gap.gap_id, gap.reason, gap.producer_stream, gap.sequence)
+
+
 def _was_off(record: CaptureEventRecord, periods: Sequence[OffPeriod]) -> bool:
     """It happened, or the hook took it, while capture was off. The time a host sends cannot bring it in by itself."""
     times = [record.recorded_at]
     with contextlib.suppress(BrainError):
         times.append(require_iso_utc_timestamp(record.source_metadata.get(HOOK_TIME_KEY)))
     return any(recorded_while_off(at, periods) for at in times)
+
+
+def _without_requests_from_off(record: CaptureEventRecord, periods: Sequence[OffPeriod]) -> CaptureEventRecord:
+    """A hook that reports the last turns may name model requests made while capture was off: those are taken out.
+
+    One without a time may be from then, so it goes too. The record then says that its list is not whole.
+    """
+    requests = record.source_metadata.get("requests")
+    if not periods or not isinstance(requests, Sequence) or isinstance(requests, str):
+        return record
+    kept: list[JsonValue] = []
+    for request in requests:
+        with contextlib.suppress(BrainError):
+            at = require_iso_utc_timestamp(request.get("at") if isinstance(request, Mapping) else None)
+            if not recorded_while_off(at, periods):
+                kept.append(request)
+    if len(kept) == len(requests):
+        return record
+    metadata = {**record.source_metadata, "requests": kept}
+    metadata["incomplete"] = metadata.get("incomplete") or "capture_was_off"
+    return dataclasses.replace(record, source_metadata=metadata)
 
 
 class CaptureIngestService:
@@ -152,7 +177,7 @@ class CaptureIngestService:
                 raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
             slot = kept.get(record.sequence)
             if isinstance(record, ProducerCaptureGap):
-                if slot == SWITCHED_OFF:
+                if slot == SWITCHED_OFF and _of_hook(record):
                     settled_gaps.add(record.sequence)
                     continue
                 gaps.append(self._privacy_gate.validate_gap(record, deadline_ns=deadline_ns))
@@ -167,7 +192,7 @@ class CaptureIngestService:
                 ))
                 continue
             sanitized = self._privacy_gate.sanitize_event(
-                record,
+                _without_requests_from_off(record, was_off),
                 policy=effective_filter,
                 deadline_ns=deadline_ns,
             )
@@ -191,10 +216,9 @@ class CaptureIngestService:
 
         staged_tuple = tuple(ev for ev in staged_events if ev.record.sequence not in dropped)
         # one gap a place: the hook may send one of its own, for an event it could not be sure to have written
-        settled_gaps.update(gap.sequence for gap in gaps if gap.sequence in dropped)
-        gaps = [gap for gap in gaps if gap.sequence not in dropped]
-        again = {seq for seq in dropped if kept.get(seq) == SWITCHED_OFF}
-        gaps.extend(gap for seq, gap in dropped.items() if seq not in again)
+        settled_gaps.update(gap.sequence for gap in gaps if gap.sequence in dropped and _of_hook(gap))
+        gaps = [gap for gap in gaps if gap.sequence not in dropped or not _of_hook(gap)]
+        gaps.extend(gap for seq, gap in dropped.items() if kept.get(seq) != SWITCHED_OFF)
         if before_commit is not None and staged_tuple:
             before_commit(staged_tuple)
 
@@ -209,7 +233,7 @@ class CaptureIngestService:
             on_event_committed_in_tx=on_event_committed_in_tx,
         )
         return dataclasses.replace(
-            ack, deduped_count=ack.deduped_count + len(settled_gaps) + len(again),
+            ack, deduped_count=len(records) - ack.accepted_count,
             committed_event_sequences=tuple(sorted({*dropped, *ack.committed_event_sequences})),
             acked_producer_gap_sequences=tuple(sorted({*settled_gaps, *ack.acked_producer_gap_sequences})),
         )

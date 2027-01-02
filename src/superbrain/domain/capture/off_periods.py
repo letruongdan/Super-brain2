@@ -29,8 +29,9 @@ def recorded_while_off(recorded_at: str, periods: Sequence[OffPeriod]) -> bool:
     start = datetime.fromisoformat(recorded_at.replace("Z", "+00:00"))
     _, _, rest = recorded_at.partition(".")
     digits = len(rest) - len(rest.lstrip("0123456789"))
-    end = start + timedelta(microseconds=10 ** max(0, 6 - digits))
-    return any(end > since and (until is None or start < until) for since, until in periods)
+    length = timedelta(microseconds=10 ** max(0, 6 - digits))
+    # the length is taken from the switch: the last moment a clock can show has nothing after it
+    return any(start > since - length and (until is None or start < until) for since, until in periods)
 
 
 __all__ = ["OffPeriod", "off_periods", "recorded_while_off"]

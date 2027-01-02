@@ -146,7 +146,7 @@
     "tests/integration/test_capture_drain.py": "sha256:2bb4c041be89dcf1da038b4e3fd4256b74251f6f09ff4c6be96d5a19b0adf799",
     "tests/integration/test_capture_mcp_coexistence.py": "sha256:2800dd8874bd92d081684344ba2f22950a3f30f29795e838472d1770391af117",
     "tests/integration/test_capture_mcp_coexistence_r2.py": "sha256:f14a6f2d65ad84186941876f2a2a6079e8aef79f028c02f5637907cf8e662c30",
-    "tests/integration/test_capture_switched_off.py": "sha256:b836821ffc33c47be1acf2e05665330c427da554b6296e373784718aa68d4573",
+    "tests/integration/test_capture_switched_off.py": "sha256:d95a78d626e40c1d31691a479bee1cffa08b4064d295bb9061c0294d947631f2",
     "tests/integration/test_claude_cost_report.py": "sha256:5662aaec1ccafccb38761c6cf57b5cbdbdf8a6f3802bd81b80102c572ee4dea5",
     "tests/integration/test_claude_usage_capture.py": "sha256:2aa2c7085943806ec163adf3a4d94b9e35b2391a37e85506156d8586266afb37",
     "tests/integration/test_cli_init_and_authority.py": "sha256:01a3e0c59a6412774c1dea83905d47ac9c1a3e79b9ef56a37f459feac93a1094",

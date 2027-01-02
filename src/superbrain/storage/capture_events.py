@@ -22,7 +22,13 @@ from superbrain.ports.capture import (
     StagedCaptureEvent,
     require_capture_sequence,
 )
-from superbrain.ports.capture_slots import SWITCHED_OFF, fallback_gap_id, is_legacy_fallback_gap, switched_off_gap_id
+from superbrain.ports.capture_slots import (
+    SWITCHED_OFF,
+    fallback_gap_id,
+    is_hook_fallback,
+    is_legacy_fallback_gap,
+    switched_off_gap_id,
+)
 from superbrain.storage._capture_rows import query_existing_events, query_existing_prod_gaps
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import RetentionClass
@@ -80,9 +86,16 @@ def _gap_replay_is_dedup(
     )
 
 
-def _event_was_dropped(gap: ProducerCaptureGap) -> bool:
-    """The gap says that the owner had capture off, which also settles a place where the hook left a gap of its own."""
-    return gap.reason == SWITCHED_OFF and gap.gap_id == switched_off_gap_id(gap.producer_stream, gap.sequence)
+def _event_was_dropped(
+    stored: tuple[tuple[str, str, str], str, str], gap: ProducerCaptureGap, *, repo_id: str, checkout_id: str,
+) -> bool:
+    """``gap`` says that the owner had capture off. It replaces what the hook left for that same event, nothing else."""
+    (gap_id, reason, _), stored_repo, stored_checkout = stored
+    return (
+        gap.reason == SWITCHED_OFF and gap.gap_id == switched_off_gap_id(gap.producer_stream, gap.sequence)
+        and is_hook_fallback(gap_id, reason, gap.producer_stream, gap.sequence)
+        and (stored_repo, stored_checkout) == (repo_id, checkout_id)
+    )
 
 
 def _load_daemon_spans(db: sqlite3.Connection, producer_stream: str) -> list[_DaemonGapSpan]:
@@ -334,8 +347,9 @@ class KernelCaptureStore(CaptureStorePort):
 
         for seq, gap in seen_gaps.items():
             stored_gap = existing_prod_gaps.get(seq)
-            if stored_gap is not None and not _event_was_dropped(gap) and not _gap_replay_is_dedup(
-                stored_gap, gap, repo_id=repo_id, checkout_id=checkout_id
+            scope = {"repo_id": repo_id, "checkout_id": checkout_id}
+            if stored_gap is not None and not (
+                _event_was_dropped(stored_gap, gap, **scope) or _gap_replay_is_dedup(stored_gap, gap, **scope)
             ):
                 raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
 
@@ -395,11 +409,14 @@ class KernelCaptureStore(CaptureStorePort):
                 seq = gap.sequence
                 g_ident = _gap_identity(gap)
                 stored_g = cur_prod_gaps.get(seq)
-                if stored_g is not None and _event_was_dropped(gap):
+                if stored_g is not None and _event_was_dropped(
+                    stored_g, gap, repo_id=repo_id, checkout_id=checkout_id
+                ):
                     txn.db.execute(
-                        "UPDATE capture_gaps SET gap_id = ?, reason = ?, recorded_at = ? "
-                        "WHERE producer_stream = ? AND sequence = ? AND gap_origin = 'producer'",
-                        (gap.gap_id, gap.reason, gap.recorded_at, producer_stream, seq),
+                        "UPDATE capture_gaps SET gap_id = ?, reason = ?, recorded_at = ?, estimated_count = ?, "
+                        "duration_ms = ? WHERE producer_stream = ? AND sequence = ? AND gap_origin = 'producer'",
+                        (gap.gap_id, gap.reason, gap.recorded_at, gap.estimated_count, gap.duration_ms,
+                         producer_stream, seq),
                     )
                     deduped_count += 1
                     acked_gap_seqs.add(seq)

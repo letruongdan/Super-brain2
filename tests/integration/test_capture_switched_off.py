@@ -19,6 +19,7 @@ from superbrain.core.errors import BrainError
 from superbrain.core.kernel import CaptureBatchCommand, Principal, RepoPolicy
 from superbrain.domain.capture.off_periods import off_periods, recorded_while_off
 from superbrain.ports.capture import CaptureBatchAck, CaptureEventRecord, ProducerCaptureGap, StagedCaptureEvent
+from superbrain.ports.capture_slots import fallback_gap_id
 from superbrain.storage.capture_events import KernelCaptureStore
 from superbrain.storage.outbox import OutboxSpool
 from tests.integration.test_capture_drain import HARNESS, Client
@@ -138,9 +139,9 @@ def _event(at: str, sequence: int = 1, event_id: str = "ev-1", stream: str = "st
                               kind="tool_post", recorded_at=at, payload={"n": 1}, source_metadata=more)
 
 
-def _own_gap(sequence: int = 1) -> ProducerCaptureGap:
-    return ProducerCaptureGap(gap_id="gap-own", producer_stream="stream", sequence=sequence, reason="hook_timeout",
-                              recorded_at=_OFF)
+def _own_gap(gap_id: str = "", reason: str = "hook_timeout") -> ProducerCaptureGap:
+    return ProducerCaptureGap(gap_id=gap_id or fallback_gap_id("stream", 1), producer_stream="stream", sequence=1,
+                              reason=reason, recorded_at=_OFF, estimated_count=5, duration_ms=7)
 
 
 def test_a_place_that_was_dropped_stays_dropped(client: Client) -> None:
@@ -159,16 +160,55 @@ def test_two_queues_may_drop_an_event_with_the_same_name(client: Client) -> None
     assert _gaps(client) == [(1, "policy_disabled"), (1, "policy_disabled"), (2, "policy_disabled")]
 
 
-@pytest.mark.parametrize("batches", ["gap event", "event gap", "gap,event", "event,gap"])
-def test_a_gap_of_the_hook_for_the_same_place_does_not_stop_the_queue(client: Client, batches: str) -> None:
+_BATCHES = pytest.mark.parametrize("batches", ["gap event", "event gap", "gap,event", "event,gap"])
+
+
+@_BATCHES
+@pytest.mark.parametrize("gap_id", ["", "gap-019a1b2c-3d4e-7f00-8a1b-2c3d4e5f6a7b"])
+def test_a_gap_of_the_hook_for_the_same_place_does_not_stop_the_queue(
+    client: Client, batches: str, gap_id: str
+) -> None:
     """A hook that ran out of time leaves a gap, and its event may have been written all the same."""
-    one = {"gap": _own_gap(), "event": _event(_OFF)}
+    one = {"gap": _own_gap(gap_id), "event": _event(_OFF)}
     acks = [_sent(client, *(one[name] for name in batch.split()), stream="stream") for batch in batches.split(",")]
     assert {seq for ack in acks for seq in ack.committed_event_sequences} == {1}
     assert {seq for ack in acks for seq in ack.acked_producer_gap_sequences} == {1}
     later = _sent(client, _event(_ON), _own_gap(), stream="stream")
     assert (later.committed_event_sequences, later.acked_producer_gap_sequences) == ((1,), (1,))
     assert (client.stored(), _gaps(client)) == ([], [(1, "policy_disabled")])
+    assert [tuple(row) for row in client.on_store(lambda rt: rt.store._db.execute(
+        "SELECT estimated_count, duration_ms FROM capture_gaps").fetchall())] == [(1, None)]
+
+
+@_BATCHES
+def test_a_loss_of_something_else_is_never_rewritten(client: Client, batches: str) -> None:
+    """No producer uses a place twice, so this is refused as every other second use of a place is."""
+    one = {"gap": _own_gap("gap-own", "corrupted_tail"), "event": _event(_OFF)}
+    with pytest.raises(BrainError, match="idempotency conflict"):
+        for batch in batches.split(","):
+            _sent(client, *(one[name] for name in batch.split()), stream="stream")
+    first = {"gap,event": [(1, "corrupted_tail")], "event,gap": [(1, "policy_disabled")]}
+    assert (client.stored(), _gaps(client)) == ([], first.get(batches, []))
+
+
+def test_each_record_is_counted_once(client: Client) -> None:
+    off, gap = _event(_OFF), _own_gap()
+    for records, counts in (((off, off, gap), (1, 2)), ((off, off, gap, gap), (0, 4)), ((_event(_ON, 2),) * 2, (1, 1))):
+        ack = _sent(client, *records, stream="stream")
+        assert (ack.accepted_count, ack.deduped_count) == counts
+
+
+def test_numbers_of_requests_made_while_capture_was_off_are_taken_out(client: Client) -> None:
+    """A ``Stop`` names the requests of the last two turns, so it may look back into the time it was off."""
+    times = ("2027-01-02T09:59:59.5Z", _OFF, None, "soon", _ON)
+    _sent(client, _event(_ON, requests=[{"at": at, "output_tokens": n} for n, at in enumerate(times)], incomplete=None),
+          _event(_ON, 2, requests=[{"at": _ON}], incomplete=None), _event(_ON, 3, requests="x", incomplete="cut"),
+          _event(_ON, 4, requests=[{"at": _OFF}, 7], incomplete="over_limit"), stream="stream")
+    kept = client.on_store(lambda rt: [json.loads(row[0]) for row in rt.store._db.execute(
+        "SELECT source_metadata_json FROM capture_events ORDER BY sequence").fetchall()])
+    assert [(item["requests"], item["incomplete"]) for item in kept] == [
+        ([{"at": times[0], "output_tokens": 0}, {"at": _ON, "output_tokens": 4}], "capture_was_off"),
+        ([{"at": _ON}], None), ("x", "cut"), ([], "over_limit")]
 
 
 def test_what_was_taken_while_capture_was_on_stays_as_it_is(client: Client) -> None:
@@ -183,6 +223,26 @@ def test_the_time_a_host_sends_cannot_bring_an_event_in(client: Client, hook_at:
     before = "2027-01-02T09:00:00Z"
     _sent(client, _event(before, hook_at=hook_at), stream="stream")
     assert client.stored() == stored
+
+
+@pytest.mark.parametrize("harness,body", [
+    ("codex", {"hook_event_name": "PostModelRequest", "session_id": "one", "request_id": "r", "attempt_number": 1}),
+    (HARNESS, {"hook_event_name": "Stop", "session_id": "one", "prompt_id": "p"}),
+    ("antigravity", {"hookEventName": "Stop", "conversationId": "one"}),
+    ("opencode", {"hook": "model.request", "event": {"id": "r", "sessionID": "one"}, "time": 1_700_000_000}),
+])
+def test_an_event_that_keeps_only_numbers_keeps_its_time(
+    trusted_tmp: Path, harness: str, body: dict[str, Any]
+) -> None:
+    box = OutboxSpool(trusted_tmp / "outbox", permissions=os_adapters().permissions)
+    where = {"directory" if harness == "opencode" else "cwd": str(trusted_tmp)}
+    sent = {**body, **where, "recorded_at": "not a time", "observed_at": "2023-11-14T22:13:20Z"}
+    assert run_hook(json.dumps(sent).encode(), outbox_dir=box._root, default_harness_id=harness,
+                    checkout_root=trusted_tmp, producer_stream="stream", spool_factory=lambda _d: box) == 0
+    (entry,) = box.read_pending(limit=10)
+    record = json.loads(entry.payload_json)
+    assert (record["kind"], record["recorded_at"][:19]) == ("model_request", "2023-11-14T22:13:20")
+    assert record["source_metadata"]["hook_at"] > "2024"
 
 
 @pytest.mark.parametrize("key", ["recorded_at", "observed_at", "timestamp", "created_at"])
@@ -210,6 +270,7 @@ def test_a_hook_says_when_it_ran_where_the_host_gave_the_time(trusted_tmp: Path,
     ("2027-01-02T10:00:59.999Z", True), ("2027-01-02T10:01:00.000000Z", False),
     ("2027-01-02T10:04:59Z", False), ("2027-01-02T10:05:00Z", True),  # half of this second capture was on
     ("2027-01-02T12:00:00+02:00", True), ("2027-01-02T12:00:00.000Z", True),  # still off
+    ("9999-12-31T23:59:59.999999Z", True), ("9999-12-31T23:59:59Z", True), ("0001-01-01T00:00:00Z", False),
 ])
 def test_the_edges_of_an_off_period(recorded_at: str, dropped: bool) -> None:
     periods = off_periods([

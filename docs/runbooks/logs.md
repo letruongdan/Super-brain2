@@ -7,7 +7,7 @@
 | Tiến trình | Nơi ghi |
 |---|---|
 | Daemon | `<data root>/logs/brain.log`, bản cũ là `brain.log.1`, `brain.log.2`… Lỗi và cảnh báo có thêm một bản trên stderr |
-| Hook | `capture-logs/<harness>-<tag>.<ngày UTC>.log` trong thư mục chứa operator profile, mỗi ngày một file, tối đa 1 MiB; mỗi dòng có `phase`, `error.code`, `time` và `failure` (nếu có) |
+| Hook | `capture-logs/<harness>-<tag>.<ngày UTC>.log` trong thư mục chứa operator profile, mỗi ngày một file, khoảng 1 MiB là thôi ghi (nhiều hook ghi cùng lúc có thể vượt vài dòng); mỗi dòng có `phase`, `error.code`, `time` và `failure` (nếu có) |
 | Shim MCP | stderr, do công cụ lập trình (Claude Code, Codex) giữ |
 | Lệnh `brain …` | stderr: dòng đầu là mã lỗi, dòng `detail:` chỉ hiện khi chạy trong terminal |
 

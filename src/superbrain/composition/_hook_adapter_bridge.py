@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -325,6 +326,7 @@ def prepare_native_hook(
     deadline_ns: int | None = None,
 ) -> PreparedNativeHook:
     """Validate host context/scope and prepare an adapter builder for the hook payload of a connected tool."""
+    sent = parsed
     raw_hid = default_harness_id or parsed.get("harness_id")
     if raw_hid not in HOOK_HARNESSES:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
@@ -367,6 +369,14 @@ def prepare_native_hook(
         else:
             return PreparedNativeHook(
                 "", None, None, None, None, _resolve_recorded_at({}, os_), "unsupported_event", None)
+
+    if parsed is not sent and all(parsed.get(key) is None for key in _HOST_TIME_KEYS):
+        # what was made from the notification keeps few of its fields, but the time decides whether capture was on
+        for key in _HOST_TIME_KEYS:
+            with contextlib.suppress(BrainError):
+                if sent.get(key) is not None:
+                    parsed = {**parsed, "timestamp": _resolve_recorded_at({key: sent[key]}, os_)}
+                    break
 
     repo_id = "unknown"
     checkout_id = "unknown"

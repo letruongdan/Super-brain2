@@ -58,7 +58,7 @@ F224: chưa có lệnh để chủ tắt hay bật thu, nên F169 mới là ph�
 | 3 | P1 | Kho thiếu bảng ghi nguồn là kho không biết nguồn | Thiếu bảng nguồn của việc, bảng "không rõ", bảng nộp skill hay bảng bằng chứng đều tính là không rõ | 7 |
 | 4 | P2 | Mã của một khoảng trống là duy nhất trong cả kho | Mã lấy từ luồng và số thứ tự, cùng cách với khoảng trống của hook | 4 |
 | 5 | P2 | Báo cáo dùng lại phải nói đúng tình trạng lúc hỏi | So cả số lần, mã lỗi và giờ lỗi cuối, không chỉ tên lỗi | 5 |
-| 6 | P2 | Thứ không phải lỗi không chiếm chỗ của lỗi | Dòng `hook_adapter` chỉ được dùng nửa file; không dòng nào vượt trần | 4 |
+| 6 | P2 | Thứ không phải lỗi không chiếm chỗ của lỗi | Dòng `hook_adapter` chỉ được dùng nửa file; một hook ghi một mình không vượt trần | 4 |
 | 7 | P2 | File được kiểm phải là file được đọc | Không sửa: cùng quyền với chủ, hậu quả nhỏ. Ghi ở F225 | 9 |
 | 8 | P3 | Test nhận đúng thứ sản phẩm nhận | So từng từ với danh sách lệnh, không dùng phần trợ giúp vốn đoán theo tiền tố | 10 |
 
@@ -85,3 +85,37 @@ F224: chưa có lệnh để chủ tắt hay bật thu, nên F169 mới là ph�
 | 11. Tài liệu | fixed here: đặc tả §7.1 nói rõ hai giờ, hai ranh giới và số đã bỏ; F225 |
 
 `capture switch / every path: round 1 (area total: 1)` · `hook logs / design: round 1 (area total: 1)` · `skill origin / fail closed: round 1 (area total: 1)` · `runbook test / evidence: round 1 (area total: 1)`. Không thêm file đánh dấu, khóa, cờ hay trạng thái thử lại nào.
+
+## Vòng review 2 (Codex, `bea9555a`): sáu điểm
+
+| # | Mức | Bất biến | Sửa | Lens |
+|---|---|---|---|---|
+| R2-1 | P1 | Số đo của việc làm lúc tắt không vào kho, kể cả khi nằm trong một sự kiện đến sau | Brain xét giờ của từng yêu cầu model trong danh sách `requests`, lấy ra những cái lúc tắt và ghi `incomplete` | 4 |
+| R2-2 | P1 | Rút gọn một thông báo không được làm mất giờ của nó | Cầu nối lấy giờ từ thông báo gốc cho mọi bộ rút gọn và bộ dịch. Giờ sai dạng thì bỏ qua ở đây, như trước | 4 |
+| R2-3 | P2 | Khoảng trống "chủ đã tắt" chỉ thay khoảng trống mà hook để lại cho chính sự kiện đó | So mã, lý do, repo và checkout của bản đang có. Còn lại là hai bản cùng một chỗ: xung đột như trước giờ | 4, 6 |
+| R2-4 | P2 | Mỗi bản ghi gửi tới được đếm đúng một lần | Số trùng bằng số bản ghi trừ số mới nhận | 10 |
+| R2-5 | P2 | Trần của log là mức dừng ghi, không phải giới hạn cứng | Không thêm khóa giữa các tiến trình: nhiều hook lỗi cùng lúc ở đúng trần chỉ thừa vài dòng, và phần bị sót là vài lỗi cũ nhất trong một file đã có hàng nghìn lỗi. Sửa câu chữ ở runbook | 5, 11 |
+| R2-6 | P2 | Mọi giờ hợp lệ đều so được | Trừ độ dài khỏi lúc đổi cờ thay vì cộng vào giờ sự kiện | 7 |
+
+**Các chỗ cùng loại đã soát**
+
+- **R2-1:** `Stop` của Claude Code (cả subagent) và của Antigravity là hai nơi duy nhất gửi danh sách; cùng đi qua một chỗ xét trong brain. Lượt kéo dài qua lúc đổi cờ: phần lúc bật được giữ. Yêu cầu không có giờ bị lấy ra khi repo từng bị tắt: có thể mất một số đo hợp lệ, đổi lấy việc không để lọt. Codex và OpenCode gửi mỗi yêu cầu một sự kiện nên đã được xét theo giờ sự kiện. Phép so bản gửi lại không dùng `source_metadata`, nên lấy bớt ra không tạo xung đột.
+- **R2-2:** Codex `PostModelRequest`, `Stop` của Claude Code và Antigravity, yêu cầu model của OpenCode, và các bộ dịch sự kiện công cụ. Nếu công cụ không gửi giờ thì chỉ còn giờ hook chạy, trễ vài giây so với việc thật: chấp nhận.
+- **R2-3:** bốn thứ tự (một lô, hai lô, mỗi bên đến trước), mã khoảng trống cũ lẫn mới.
+- **R2-6:** giờ nhỏ nhất, lớn nhất, có và không có phần lẻ; cùng hàm với `hook_at` và giờ từng yêu cầu.
+
+| Lens | Kết quả trên phần vừa thêm |
+|---|---|
+| 1. Chết giữa hai bước | holds: mọi thay đổi nằm trong lô và giao dịch đã có |
+| 2. Khôi phục | not applicable: không thêm dữ liệu nào phải khôi phục |
+| 3. Bản cũ | holds: danh sách do hook bản cũ xếp hàng cũng được xét; báo cáo chi phí đọc mọi chữ ở `incomplete` là "chưa đủ" |
+| 4. Mọi đường | fixed here: R2-1, R2-2 |
+| 5. Đồng thời | holds trong kho; log: R2-5 |
+| 6. Quyền | fixed here: R2-3 |
+| 7. Không rõ thì từ chối | fixed here: yêu cầu không có giờ; R2-6 |
+| 8. Dữ liệu rời máy | not applicable: không thêm gì được gửi đi |
+| 9. Thế giới bên ngoài | fixed here: R2-2 |
+| 10. Bằng chứng | holds: gỡ riêng từng phần sửa thì test hỏng |
+| 11. Tài liệu | fixed here: đặc tả §7.1, runbook log |
+
+`capture switch / every path: round 2 (area total: 2)` · `hook logs / concurrency: round 2 (area total: 2)` · `skill origin` và `runbook test`: không có phát hiện mới.
