@@ -21,7 +21,7 @@ Tài liệu vận hành cho lệnh tự chẩn đoán (SP1 đợt 4, đặc tả
 
 ## 2. Đọc báo cáo
 
-Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` hoặc `FAIL`), `reason`, `detail` và `remediation`. Khi một check thiếu bằng chứng native xác minh, phát hiện drift/lỗi quyền hay chạm giới hạn quét, nó trả `WARN` hoặc `FAIL` kèm `reason` riêng, không bao giờ làm giả `PASS`. Khi chạy bare CLI chưa nối adapter SP2, `capture.probe` trả `PASS` với `reason="sp2_not_wired"`; trên `run_m1_handover_probe` (`capture.sp2_probes`), thiếu adapter trả `WARN` với `reason="capture_probe_unattached"`; còn `--fix replay_outbox` / `restart_daemon` khi thiếu adapter trả `capability_unavailable`.
+Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` hoặc `FAIL`), `reason`, `detail` và `remediation`. Khi một check thiếu bằng chứng native xác minh, phát hiện drift/lỗi quyền hay một nhật ký chưa được đọc hết, nó trả `WARN` hoặc `FAIL` kèm `reason` riêng, không bao giờ làm giả `PASS`. Khi chạy bare CLI chưa nối adapter SP2, `capture.probe` trả `PASS` với `reason="sp2_not_wired"`; trên `run_m1_handover_probe` (`capture.sp2_probes`), thiếu adapter trả `WARN` với `reason="capture_probe_unattached"`; còn `--fix replay_outbox` / `restart_daemon` khi thiếu adapter trả `capability_unavailable`.
 
 | Nhóm | Mã check |
 |---|---|
@@ -29,14 +29,15 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals`, `storage.recovery_lock` (chỉ hiện khi có khóa, hoặc khi không hỏi được: WARN `recovery_lock_unknown`; hỏi lại ở mỗi lần chạy `brain doctor`, cả với `--offline`, và không nằm trong `get_health(deep=true)` hay kết quả của `--fix`: sau `--fix` hãy chạy lại `brain doctor`) |
 | permissions | `permissions.tree` (quyền rộng, link, reparse point) |
 | identity | `identity.signers`, `identity.credentials` |
-| privacy | `privacy.canaries`, `privacy.rescan` (báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
+| skill | `skill.status` (WARN `skills_waiting` khi có skill hoặc bản gộp chờ bạn quyết định, xem bằng `brain skill list`; FAIL `skills_damaged` kèm ID khi file của skill bị mất hoặc bị đổi: khôi phục từ bản sao lưu còn skill đó, hoặc gỡ bằng `brain skill remove`) |
+| privacy | `privacy.canaries`, `privacy.rescan` (PASS `sampled` khi kho lớn nên mỗi lần chỉ đọc một phần, lần sau bắt đầu ở chỗ khác; nhật ký luôn được đọc; WARN `files_not_readable` khi có file không mở được; WARN `scan_cap_reached` khi một nhật ký quá dài; báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
 | retention | `retention.tombstones` |
-| harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` (WARN kèm tên file khi phần do brain ghi bị đổi hoặc mất; phần bạn tự viết trong cùng file, kể cả lựa chọn "luôn cho phép" của Codex, không tính) |
+| harness | `harness.layer2` (PASS `never_verified` khi chưa từng xác minh, là bình thường: mọi quyết định cần khóa của bạn; WARN `layer2_unverified` khi đã xác minh mà nay không còn đúng), `harness.proposals`, `harness.bootstrap_drift` (WARN kèm tên file khi phần do brain ghi bị đổi hoặc mất; phần bạn tự viết trong cùng file, kể cả lựa chọn "luôn cho phép" của Codex, không tính) |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |
 | sp2 | `sp2.capture_queue` (WARN `capture_queue_not_delivered` khi có sự kiện hook chờ quá 10 phút mà chưa vào kho; WARN `capture_queue_unreadable` khi không đọc được một hàng đợi; `get_health(deep=true)` đọc lại mục này ở mỗi lần gọi), `sp2.capture_hook_errors` (WARN `capture_hook_failed` khi hook ghi lỗi vào log trong 24 giờ qua, kèm số lần theo từng mã; WARN `capture_hook_log_unreadable` khi không đọc được log; cũng được đọc lại ở mỗi lần gọi), `sp2.capture_gaps`, `sp2.layer2_drift`, `sp2.integrity` |
 | jev | `jev.passive` (kiểm thụ động không nối mạng: `ok` hoặc `price_drift`) |
 | lessons | `lessons.status` (WARN `lessons_waiting` khi có bài học chờ chủ quyết định ở `pending_conflict_check` hoặc `conflicted`; xem bằng `brain lesson list`; FAIL `lessons_damaged` kèm ID khi file câu chữ của bài học bị mất hoặc bị đổi: tới khi khôi phục từ bản sao lưu còn bài đó thì không bài nào được kích hoạt. File chưa đọc được, ví dụ sai quyền, nằm sau link hay đang bị khóa, không phải là hỏng: nó được đếm ở `not checked for damage` và nêu trong lỗi toàn vẹn `lesson text read error <ID>: <mã lỗi>`; sửa quyền hoặc link rồi chạy lại, không cần khôi phục. Doctor không kiểm các cột khác của dòng bài học: nếu `brain lesson list` báo `integrity_failure` hoặc `io_error` mà mục này vẫn PASS thì database hỏng, hãy khôi phục main store) |
-| chưa có khả năng | `index.status`, `skill.status` (`deferred_sp_scope`) |
+| chưa có khả năng | `index.status` (`deferred_sp_scope`) |
 
 `get_health(deep=true)` (MCP) trả trạng thái và ref đã lọc của DoctorRun toàn kho gần nhất, cộng các mục được đọc lại ở mỗi lần gọi (khoảng trống capture, Layer 2, hàng đợi hook, lỗi của hook). Nếu run đó cũ hơn 24 giờ, nó xếp hoặc gắn vào một job và trả `job_id`. Muốn xem báo cáo đầy đủ thì cần quyền operator.
 

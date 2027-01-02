@@ -393,6 +393,10 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
+    "tests/domain/test_cost_accounting.py": (100, 4, 0, 0),
+    "tests/integration/test_doctor_layer2_warning.py": (400, 1, 0, 0),
+    "tests/integration/test_doctor_skills.py": (1500, 8, 0, 0),
+    "tests/storage/test_doctor_partial_scans.py": (1000, 12, 0, 0),
     "tests/architecture/test_gate_job_drain.py": (1200, 4, 0, 0),
     "tests/architecture/test_runbook_commands.py": (1000, 2, 0, 0),
     "tests/integration/test_capture_switched_off.py": (29000, 11, 0, 0),
