@@ -435,7 +435,7 @@ def _server(app: Path, harness: str) -> list[str]:
     return [entry["command"], *entry["args"]]
 
 
-def _hook(app: Path, harness: str, session: str) -> None:
+def _hook(app: Path, harness: str, session: str, *, sent: str | None = None) -> None:
     """One tool result, sent to the hook command a harness reads from its own configuration in the checkout."""
     path = app / (".claude/settings.local.json" if harness == "claude-code" else ".codex/hooks.json")
     handler = json.loads(path.read_text("utf-8"))["hooks"]["PostToolUse"][0]["hooks"][0]
@@ -445,7 +445,7 @@ def _hook(app: Path, harness: str, session: str) -> None:
         command = handler["commandWindows"] if sys.platform == "win32" else shlex.split(handler["command"])
     body = {"session_id": session, "cwd": str(app), "hook_event_name": "PostToolUse", "tool_name": "Bash",
             "tool_use_id": f"call-{session}", "tool_input": {"command": "pytest"}, "tool_response": {"stdout": "ok"}}
-    done = subprocess.run(command, input=json.dumps(body), capture_output=True, text=True, encoding="utf-8",
+    done = subprocess.run(command, input=sent or json.dumps(body), capture_output=True, text=True, encoding="utf-8",
                           timeout=60, cwd=app, env=clean_installed_subprocess_env(), check=False)
     assert done.returncode == 0, done.stderr
 
@@ -460,6 +460,23 @@ def _captured(base: Path) -> tuple[list[tuple[str, int]], int]:
 
 def _queue_check(report: dict[str, Any]) -> list[tuple[str, str]]:
     return [(c["status"], c["reason"]) for c in report["checks"] if c["name"] == "sp2.capture_queue"]
+
+
+def _hook_log_checks(cfg: Path, app: Path, server: list[str], operator: str) -> None:
+    """A hook that fails says so in its log, and the owner is told without opening it; old logs go by themselves."""
+    def reasons() -> list[tuple[str, str]]:
+        report = json.loads(_brain("doctor_entry", "doctor", "--profile", operator, "--json"))["data"]
+        return [(c["reason"], c["detail"]) for c in report["checks"] if c["name"] == "sp2.capture_hook_errors"]
+
+    assert reasons() == [] and "sp2.capture_hook_errors" not in _deep_health(server, app)
+    _hook(app, "codex", "a-session", sent="not json")
+    (log,) = (cfg / "capture-logs").iterdir()  # the brain deleted the old one when it started
+    assert "error.code=invalid_input" in log.read_text("utf-8")
+    ((reason, detail),) = reasons()  # not the stored report of a moment ago
+    assert reason == "capture_hook_failed" and "invalid_input=1" in detail
+    assert "sp2.capture_hook_errors" in _deep_health(server, app)
+    log.unlink()
+    assert reasons() == [] and "sp2.capture_hook_errors" not in _deep_health(server, app)
 
 
 def _age_the_queue(cfg: Path) -> None:
@@ -542,6 +559,10 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
          str(folders["cfg"] / "daemon.json")],
         data_root=trusted_tmp / "data", cwd=trusted_tmp,
     )
+    old_log = folders["cfg"] / "capture-logs" / f"codex-{'0' * 12}.log"
+    old_log.parent.mkdir()
+    old_log.write_text("phase=hook error.code=io_error time=2026-01-01T00:00:00.000Z\n", "utf-8")
+    os.utime(old_log, (time.time() - 29 * 86400,) * 2)
     with serve:
         serve.wait_ready(30.0)
         for harness, profile, written in (("claude-code", claude, ".mcp.json"), ("codex", codex, ".codex/config.toml")):
@@ -562,6 +583,7 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         for harness in ("claude-code", "codex"):
             _hook(app, harness, f"session-of-{harness}")
         assert _captured(trusted_tmp) == ([], 2)
+        _hook_log_checks(folders["cfg"], app, read, operator)
         doctor = ("doctor", "--profile", operator, "--json")
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []  # they have just arrived
         _age_the_queue(folders["cfg"])

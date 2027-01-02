@@ -180,7 +180,7 @@ class DoctorReport:
         }
         if self.sp2 is not None:
             out["sp2"] = dict(self.sp2)
-            for key in ("outbox", "gaps", "sessions", "terminal_channel_eligible_effective"):
+            for key in ("outbox", "hook_errors", "gaps", "sessions", "terminal_channel_eligible_effective"):
                 if key in self.sp2 and key not in out:
                     out[key] = self.sp2[key]
         return out

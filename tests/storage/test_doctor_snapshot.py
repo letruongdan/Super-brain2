@@ -220,10 +220,10 @@ def _deny_read_access(path: Path, os_: OsAdapters, monkeypatch: pytest.MonkeyPat
     else:
         orig_open = os.open
 
-        def _eacces(p: os.PathLike[str] | str, flags: int, mode: int = 0o777) -> int:
+        def _eacces(p: os.PathLike[str] | str, flags: int, mode: int = 0o777, **kw: int | None) -> int:
             if os.fspath(p) == os.fspath(path):
                 raise PermissionError(errno.EACCES, "Permission denied", os.fspath(p))
-            return orig_open(p, flags, mode)
+            return orig_open(p, flags, mode, **kw)
 
         monkeypatch.setattr(os, "open", _eacces)
         yield

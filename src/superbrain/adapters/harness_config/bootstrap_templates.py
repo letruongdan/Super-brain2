@@ -20,6 +20,7 @@ from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import ManagedFormat
 from superbrain.ports.bootstrap import BootstrapPlannerPort, BootstrapPlanSpec, BootstrapTargetSpec
+from superbrain.ports.capture import CAPTURE_LOG_DIR
 
 __all__ = [
     "AUTHORITY_ASK_COMMANDS",
@@ -274,7 +275,7 @@ def _checkout_capture_paths(
     base = profile_path.parent
     return (
         base / CAPTURE_OUTBOX_DIR / f"{harness_id}-{chk_tag}",
-        base / "capture-logs" / f"{harness_id}-{chk_tag}.log",
+        base / CAPTURE_LOG_DIR / f"{harness_id}-{chk_tag}.log",
     )
 
 

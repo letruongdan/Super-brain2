@@ -44,7 +44,8 @@ def test_a_replayed_sp2_era_health_result_is_rendered_by_the_doctor_renderer() -
 def test_live_codes_are_dropped_from_a_doctor_runs_history() -> None:
     run_doc: dict[str, Any] = {
         "degraded_codes": ["storage.policy_reconcile", "sp2.capture_gaps", "capture_gap_present", "harness.layer2",
-                           "sp2.layer2_drift", "sp2.capture_queue", "retention.tombstones"],
+                           "sp2.layer2_drift", "sp2.capture_queue", "sp2.capture_hook_errors",
+                           "retention.tombstones"],
     }
     assert historical_codes(run_doc) == ("storage.policy_reconcile", "retention.tombstones")
 

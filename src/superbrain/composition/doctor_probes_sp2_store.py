@@ -21,6 +21,7 @@ from superbrain.adapters.harness.layer2_probe import (
     verify_native_host_receipt,
 )
 from superbrain.adapters.harness_config.bootstrap_templates import CAPTURE_OUTBOX_DIR
+from superbrain.composition._hook_logs import HookErrorStatus, probe_hook_errors_readonly
 from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
@@ -141,10 +142,12 @@ class Sp2DoctorReport:
     terminal_channel_eligible_effective: bool
     integrity_errors: tuple[str, ...] = ()
     observed_at: datetime | None = None
+    hook_errors: HookErrorStatus = HookErrorStatus()
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
             "outbox": self.outbox.to_dict(),
+            "hook_errors": self.hook_errors.to_dict(),
             "gaps": self.gaps.to_dict(),
             "sessions": self.sessions.to_dict(),
             "layer2_harnesses": [h.to_dict() for h in self.layer2_harnesses],
@@ -482,6 +485,7 @@ def run_sp2_doctor_probes(
         if outbox_dir is not None
         else probe_capture_queues_readonly(config_dir)
     )
+    hook_errors = probe_hook_errors_readonly(config_dir, eff_now)
     raw_tmp = os_.traits.resolved_temp_dir()
     temp_base = str(raw_tmp) if raw_tmp is not None else None
     scratch = Path(tempfile.mkdtemp(prefix="sb-sp2doc-", dir=temp_base))
@@ -492,13 +496,13 @@ def run_sp2_doctor_probes(
                 errors.append("data_root is an unsafe link")
                 return Sp2DoctorReport(
                     outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
-                    observed_at=eff_now,
+                    observed_at=eff_now, hook_errors=hook_errors,
                 )
         except BrainError as exc:
             errors.append(f"data_root unsafe: {describe_exception(exc)}")
             return Sp2DoctorReport(
                 outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
-                observed_at=eff_now,
+                observed_at=eff_now, hook_errors=hook_errors,
             )
         gaps, sessions = probe_sp2_store_readonly(root.store_db, scratch, now=eff_now, errors=errors)
         l2_probes, term_eff = probe_sp2_layer2_readonly(
@@ -517,7 +521,7 @@ def run_sp2_doctor_probes(
             layer2_harnesses=l2_probes,
             terminal_channel_eligible_effective=term_eff,
             integrity_errors=tuple(errors),
-            observed_at=eff_now,
+            observed_at=eff_now, hook_errors=hook_errors,
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

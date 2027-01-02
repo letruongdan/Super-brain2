@@ -24,6 +24,7 @@ from superbrain.composition._daemon_health import (
     DOCTOR_JOB_KIND,
     find_latest_valid_doctor_run,
 )
+from superbrain.composition._hook_logs import delete_old_hook_logs
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import (
     JobLease,
@@ -55,6 +56,8 @@ def _run_maintenance_and_schedule(self: _m.DaemonDoctorRunner) -> bool:
     now_utc, _ = require_aware_utc(self._clock.now())
     did_work = False
 
+    if startup_due or _m._due(last_gc_at, now_utc):  # a daemon that never runs for a day still clears them
+        delete_old_hook_logs(self._fix_hooks.config_dir, now_utc)
     if startup_due:
         with self._lock:
             if self._generation == gen and not (self._stopping or self._closed):

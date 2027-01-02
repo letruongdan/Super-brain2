@@ -28,7 +28,8 @@ from superbrain.composition._doctor_fix_wiring import (
     run_online_doctor_fix,
     validate_fix_checkout,
 )
-from superbrain.composition._doctor_sp2_merge import QUEUE_CHECK, queue_problem
+from superbrain.composition._doctor_sp2_merge import LIVE_CAPTURE_CHECKS, capture_problems
+from superbrain.composition._hook_logs import probe_hook_errors_readonly
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -43,13 +44,14 @@ if TYPE_CHECKING:
 from superbrain.composition import _daemon_doctor as _m
 
 
-def _queue_report_is_current(self: _m.DaemonDoctorRunner, report: Mapping[str, JsonValue]) -> bool:
-    """A stored report says what was wrong with the queues then; the owner asks what is wrong with them now."""
+def _capture_report_is_current(self: _m.DaemonDoctorRunner, report: Mapping[str, JsonValue]) -> bool:
+    """A stored report says what was wrong with the hooks and their queues then; the owner asks what is wrong now."""
     checks = report.get("checks")
-    said = [c.get("reason") for c in checks if isinstance(c, Mapping) and c.get("name") == QUEUE_CHECK] if isinstance(
-        checks, list) else []
-    problem = queue_problem(probe_capture_queues_readonly(self._fix_hooks.config_dir), self._clock.now())
-    return said == ([] if problem is None else [problem])
+    said = {c.get("name"): c.get("reason") for c in checks
+            if isinstance(c, Mapping) and c.get("name") in LIVE_CAPTURE_CHECKS} if isinstance(checks, list) else {}
+    config_dir, now = self._fix_hooks.config_dir, self._clock.now()
+    return said == capture_problems(
+        probe_capture_queues_readonly(config_dir), probe_hook_errors_readonly(config_dir, now), now)
 
 
 def prepare_report(
@@ -74,7 +76,7 @@ def prepare_report(
     )
     if fresh is not None and not (
         fresh_report_matches_live_state(self._rt, self._adapters, fresh, fix_dirty=dirty)
-        and _queue_report_is_current(self, fresh)
+        and _capture_report_is_current(self, fresh)
     ):
         fresh = None
     if fresh is not None:

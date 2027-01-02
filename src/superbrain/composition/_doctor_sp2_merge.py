@@ -8,12 +8,23 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from superbrain.application.doctor import DoctorReport
+    from superbrain.composition._hook_logs import HookErrorStatus
     from superbrain.composition.doctor_probes_sp2_store import Sp2DoctorReport, Sp2OutboxStatus
 
-__all__ = ["QUEUE_CHECK", "merge_sp2_report", "queue_problem"]
+__all__ = ["LIVE_CAPTURE_CHECKS", "capture_problems", "merge_sp2_report", "queue_problem"]
 
 QUEUE_CHECK = "sp2.capture_queue"
+HOOK_CHECK = "sp2.capture_hook_errors"
+LIVE_CAPTURE_CHECKS = (QUEUE_CHECK, HOOK_CHECK)
+"""What ``capture_problems`` can name: read again on each call, never taken from a stored report."""
 _QUEUE_WAIT_S = 600  # an open harness delivers every few seconds, so events this old mean that nothing does
+
+
+def capture_problems(queues: Sp2OutboxStatus, hooks: HookErrorStatus, now: datetime | None) -> dict[str, str]:
+    """The checks beside the store that fail now, each with its reason."""
+    found = {QUEUE_CHECK: queue_problem(queues, now)}
+    found[HOOK_CHECK] = "capture_hook_log_unreadable" if hooks.errors else "capture_hook_failed" if hooks.codes else None
+    return {check: reason for check, reason in found.items() if reason is not None}
 
 
 def queue_problem(queues: Sp2OutboxStatus, now: datetime | None) -> str | None:
@@ -58,13 +69,20 @@ def merge_sp2_report(base: DoctorReport, sp2: Sp2DoctorReport) -> DoctorReport:
         _add("sp2.capture_gaps", "WARN", "capture_gaps_present",
              f"open_daemon_gaps={sp2.gaps.open_daemon_gaps} producer_gaps={sp2.gaps.producer_gaps}",
              "Inspect capture gaps and drain pending hook outbox streams.")
-    problem = queue_problem(sp2.outbox, sp2.observed_at)
-    if problem is not None:
-        _add(QUEUE_CHECK, "WARN", problem,
+    problems = capture_problems(sp2.outbox, sp2.hook_errors, sp2.observed_at)
+    if QUEUE_CHECK in problems:
+        _add(QUEUE_CHECK, "WARN", problems[QUEUE_CHECK],
              f"pending_events={sp2.outbox.pending_event_count} pending_gaps={sp2.outbox.pending_gap_count} "
              f"oldest_pending_at={sp2.outbox.to_dict()['oldest_pending_at']} errors={len(sp2.outbox.errors)}",
              "Keep `brain serve` running and open the harness in its checkout: it delivers its own queue. If the "
              "warning stays, look for `capture_drain` in the harness's MCP log.")
+    if HOOK_CHECK in problems:
+        seen = " ".join(f"{code}={count}" for code, count in sp2.hook_errors.codes)
+        _add(HOOK_CHECK, "WARN", problems[HOOK_CHECK],
+             f"last 24 hours: {seen or 'none read'}; last_at={sp2.hook_errors.last_at} "
+             f"errors={len(sp2.hook_errors.errors)}",
+             "Open the newest file in `capture-logs` beside the operator profile: `failure=` names the line of code. "
+             "The warning goes away 24 hours after the last failure.")
     if any(
         h.recorded_state is Layer2State.VERIFIED and h.effective_state is not Layer2State.VERIFIED
         for h in sp2.layer2_harnesses
