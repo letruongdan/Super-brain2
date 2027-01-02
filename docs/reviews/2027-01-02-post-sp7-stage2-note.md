@@ -133,3 +133,7 @@ F224: chưa có lệnh để chủ tắt hay bật thu, nên F169 mới là ph�
 **Lens:** 4, 6, 7 như bảng trên. 10 holds: gỡ từng phần thì test hỏng. 11 fixed here: F225 nói đúng hơn về việc thay thư mục cha; F226. 1, 2, 3, 5, 8, 9 holds: không thêm dữ liệu, giao dịch, tiến trình hay đường gửi nào; chỉ đổi hai phép so.
 
 `capture switch / every path: round 3 (area total: 3)` · các khu vực khác không có phát hiện mới.
+
+## Vòng review 4 (Codex, `b365eec1`): MERGE OK
+
+R3-1 và R3-2 đã đóng. Một điểm P3 có từ trước PR này, chỉ với hàng đợi hỏng hoặc tự chế, được ghi thêm vào F226.
